@@ -1,0 +1,6 @@
+.gradle/
+.kotlin/
+.build-tools/
+**/build/
+local.properties
+*.zip
