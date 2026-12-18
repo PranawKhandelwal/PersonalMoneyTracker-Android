@@ -1,5 +1,6 @@
 package com.personalmoneytracker.data.backup
 
+import com.personalmoneytracker.domain.util.occurrences
 import com.personalmoneytracker.data.preferences.UserSettings
 import com.personalmoneytracker.domain.model.CurrencyOption
 import com.personalmoneytracker.domain.model.LedgerTransaction
@@ -33,11 +34,23 @@ class BackupManagerTest {
             dateMillis = 1700000000000L,
             createdAt = 1700000000000L
         )
-        val settings = UserSettings(ThemeMode.DARK, CurrencyOption.INR, "Pranaw")
+        val options = com.personalmoneytracker.data.preferences.DisplayOptions("345DE4", 110, 90, true, 3, 2, true, false)
+        val settings = UserSettings(ThemeMode.DARK, CurrencyOption.INR, "Pranaw", display = options)
 
-        val json = BackupManager.exportToJson(listOf(me, rahul), listOf(tx), settings, 1700000001000L)
+        val plans = listOf(
+            com.personalmoneytracker.data.local.Plan("one", "Kitchen", false, "Food", 30000, 0, 1, 2),
+            com.personalmoneytracker.data.local.Plan("two", "Trip", true, "", 700000, 3456, 1, 100)
+        )
+        val json = BackupManager.exportToJson(listOf(me, rahul), listOf(tx), settings, 1700000001000L, plans = plans)
+        assertEquals(plans, BackupManager.parseAndValidateJson(json).getOrThrow().plans)
+        val old = org.json.JSONObject(json).put("schemaVersion", 2).apply { remove("plans"); getJSONObject("settings").remove("display") }
+        val legacy = BackupManager.parseAndValidateJson(old.toString()).getOrThrow()
+        assertEquals(com.personalmoneytracker.data.preferences.DisplayOptions(), legacy.settings.display)
+        assertTrue(legacy.plans.isEmpty())
+        assertEquals(100000L, legacy.transactions.single().amountPaise)
         val parsed = BackupManager.parseAndValidateJson(json).getOrThrow()
 
+        assertEquals(options, parsed.settings.display)
         assertEquals(2, parsed.people.size)
         assertEquals(1, parsed.transactions.size)
 
@@ -92,6 +105,7 @@ class BackupManagerTest {
         val transfer = AccountTransfer(1L, 7L, 9L, 10_000L, 1_700_000_000_001L, "Move", createdAt = 31L)
         val batch = SettlementBatch(4L, 40L, 25_075L, 1, "MINIMUM_TRANSFERS", reversedAt = 50L)
         val recurring = RecurringTransactionTemplate(
+            transactionType = com.personalmoneytracker.domain.model.TransactionType.PARTIAL_REPAYMENT,
             id = 5L, label = "Monthly return", fromPersonId = friend.id, toPersonId = me.id, amountPaise = 5_000L,
             description = "Return", category = "Returned Money", paymentMethod = "UPI", frequency = RecurringFrequency.MONTHLY,
             intervalCount = 1, startAt = 1_700_000_000_000L, endAt = null, nextDueAt = 1_702_678_400_000L,
@@ -113,13 +127,22 @@ class BackupManagerTest {
             ))
         )
         val parsed = BackupManager.parseAndValidateJson(json).getOrThrow()
-        assertEquals(2, parsed.schemaVersion)
+        assertEquals(4, parsed.schemaVersion)
         assertEquals(listOf("Private", "Work"), parsed.people.first().tags)
         assertEquals("UPI-42", parsed.transactions.single().reference)
         assertEquals("Bank", parsed.accounts.first().name)
         assertEquals("Move", parsed.accountTransfers.single().description)
         assertEquals(50L, parsed.settlementBatches.single().reversedAt)
         assertEquals("REVERSED", parsed.settlementEvents.single().eventType)
+        val zone = java.time.ZoneOffset.UTC
+        val anchor = java.time.LocalDate.of(2024,1,31).atStartOfDay(zone).toInstant().toEpochMilli()
+        val monthly = recurring.copy(startAt = anchor, nextDueAt = anchor, endAt = null, isActive = true)
+        val feb = java.time.YearMonth.of(2024,2)
+        assertEquals(listOf(feb.atDay(29)), monthly.occurrences(feb, zone))
+        assertEquals(listOf(feb.plusMonths(1).atDay(31)), monthly.occurrences(feb.plusMonths(1), zone))
+        assertEquals(4, monthly.copy(frequency = RecurringFrequency.WEEKLY).occurrences(feb, zone).size)
+        assertTrue(monthly.copy(isActive = false).occurrences(feb, zone).isEmpty())
+        assertEquals("PARTIAL_REPAYMENT", parsed.recurringTemplates.single().transactionType)
         assertEquals(RecurringFrequency.MONTHLY.name, parsed.recurringTemplates.single().frequency)
         assertEquals("EDITED", parsed.transactionRevisions.single().action)
         assertEquals(tx.id, parsed.transactionRevisions.single().transactionId)

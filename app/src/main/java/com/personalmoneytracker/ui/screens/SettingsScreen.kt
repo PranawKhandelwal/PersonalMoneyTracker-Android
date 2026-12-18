@@ -68,6 +68,7 @@ fun SettingsScreen(
     settings: UserSettings,
     importPreview: ImportPreview?,
     onUpdateSelfName: (String) -> Unit,
+    onDisplay: (com.personalmoneytracker.data.preferences.DisplayOptions) -> Unit,
     onUpdateTheme: (ThemeMode) -> Unit,
     onUpdateCurrency: (CurrencyOption) -> Unit,
     onUpdateGlassIntensity: (GlassIntensity) -> Unit,
@@ -231,6 +232,7 @@ fun SettingsScreen(
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    DisplayControls(settings.display, settings.currency, onDisplay)
                     Text("Glass & contrast", style = MaterialTheme.typography.titleSmall)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -362,12 +364,14 @@ fun SettingsScreen(
         item {
             LedgerCard {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.personalmoneytracker.ReminderControls()
                     Text("Privacy", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "Local-only display controls. Your ledger remains on this device.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    com.personalmoneytracker.LockControls()
                     SettingsSwitch("Hide balances on dashboard", settings.hideBalancesOnDashboard, onUpdateHideBalances)
                     SettingsSwitch("Hide app preview in recent apps", settings.hideAmountsInRecents, onUpdateHideAmountsInRecents)
                 }

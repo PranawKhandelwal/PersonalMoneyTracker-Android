@@ -85,7 +85,7 @@ fun TransactionFormDialog(
         notes: String?,
         paymentMethod: String?,
         reference: String?,
-        accountId: Long?
+        accountId: Long?, tags: List<String>, dueAt: Long?, title: String?
     ) -> Unit
 ) {
     val defaultFromId = initialTransaction?.fromPersonId
@@ -107,12 +107,26 @@ fun TransactionFormDialog(
             initialTransaction?.let { MoneyUtils.paiseToPlainString(it.amountPaise) }.orEmpty()
         )
     }
+    var title by remember(initialTransaction) { mutableStateOf(initialTransaction?.title.orEmpty()) }
     var description by remember(initialTransaction) { mutableStateOf(initialTransaction?.description.orEmpty()) }
     var category by remember(initialTransaction) { mutableStateOf(initialTransaction?.category.orEmpty()) }
     var notes by remember(initialTransaction) { mutableStateOf(initialTransaction?.notes.orEmpty()) }
     var paymentMethod by remember(initialTransaction) { mutableStateOf(initialTransaction?.paymentMethod.orEmpty()) }
+    var tagsText by remember(initialTransaction) { mutableStateOf(initialTransaction?.tags?.joinToString().orEmpty()) }
+    val oldDue = initialTransaction?.reminderMillis
+    val oldDate = oldDue?.let { DateUtils.toLocalDate(it).toString() }.orEmpty()
+    var dueDate by remember(initialTransaction) { mutableStateOf(oldDate) }
+    val dueAt = if (dueDate == oldDate) oldDue else runCatching {
+        java.time.LocalDate.parse(dueDate).atTime(9,0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    }.getOrNull()
     var reference by remember(initialTransaction) { mutableStateOf(initialTransaction?.reference.orEmpty()) }
-    var transactionType by remember(initialTransaction) { mutableStateOf(initialTransaction?.transactionType ?: TransactionType.TRANSFER) }
+    var transactionType by remember(initialTransaction) { mutableStateOf(initialTransaction?.transactionType ?: if (initialFromPersonId != null) TransactionType.PARTIAL_REPAYMENT else if (preselectedPersonId != null) TransactionType.MONEY_GIVEN else TransactionType.EXPENSE) }
+    val selfId = selfPerson?.id ?: 0L
+    var contact by remember(initialTransaction, preselectedPersonId) {
+        mutableStateOf(initialTransaction?.let { tx ->
+            listOf(tx.fromPersonId, tx.toPersonId).firstOrNull { it != selfId }
+        } ?: preselectedPersonId)
+    }
     var accountId by remember(initialTransaction) { mutableStateOf(initialTransaction?.accountId) }
     var dateMillis by remember(initialTransaction) { mutableLongStateOf(initialTransaction?.dateMillis ?: System.currentTimeMillis()) }
     var timeText by remember(initialTransaction) { mutableStateOf(DateUtils.formatTime(initialTransaction?.dateMillis ?: System.currentTimeMillis())) }
@@ -120,7 +134,7 @@ fun TransactionFormDialog(
     var showMoreDetails by remember(initialTransaction) {
         mutableStateOf(
             initialTransaction != null && (
-                !initialTransaction.paymentMethod.isNullOrBlank() ||
+                initialTransaction.tags.isNotEmpty() || oldDue != null || !initialTransaction.paymentMethod.isNullOrBlank() ||
                     !initialTransaction.reference.isNullOrBlank() ||
                     !initialTransaction.notes.isNullOrBlank()
                 )
@@ -181,23 +195,29 @@ fun TransactionFormDialog(
                 }
             }
 
-            if (people.size < 2) {
-                LedgerCard(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "Add at least one person before recording a transaction.",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Button(
-                            onClick = onQuickAddPerson,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Text("Add person")
-                        }
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val types = listOf(TransactionType.EXPENSE, TransactionType.INCOME, TransactionType.MONEY_GIVEN,
+                        TransactionType.MONEY_RECEIVED, TransactionType.PARTIAL_REPAYMENT, TransactionType.FULL_REPAYMENT,
+                        TransactionType.PURCHASE_REFUND, TransactionType.ADJUSTMENT, TransactionType.REFUND,
+                        TransactionType.SETTLEMENT, TransactionType.OTHER)
+                    (if (initialTransaction?.transactionType == TransactionType.TRANSFER) listOf(TransactionType.TRANSFER) + types else types).forEach { type ->
+                        FilterChip(transactionType == type, {
+                            transactionType = type
+                            errorMsg = null
+                            if (!type.personal && (fromPersonId == toPersonId || type in listOf(TransactionType.MONEY_GIVEN, TransactionType.MONEY_RECEIVED))) {
+                                val other = contact ?: people.firstOrNull { !it.isSelf }?.id ?: 0L
+                                fromPersonId = if (type == TransactionType.MONEY_RECEIVED) other else selfId
+                                toPersonId = if (type == TransactionType.MONEY_RECEIVED) selfId else other
+                            }
+                        }, label = { Text(when(type) {
+                            TransactionType.MONEY_GIVEN -> "Lent"
+                            TransactionType.MONEY_RECEIVED -> "Borrowed"
+                            TransactionType.TRANSFER -> "Legacy entry"
+                            else -> type.label
+                        }) })
                     }
                 }
-            } else {
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = {
@@ -212,7 +232,15 @@ fun TransactionFormDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                LedgerCard(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), cornerRadius = 16.dp) {
+                if (transactionType.personal) {
+                    if (people.size > 1) {
+                        PersonSelectorDropdown("Person (optional)", people.filterNot { it.isSelf }, contact ?: -1L,
+                            onSelect = { contact = it })
+                        if (contact != null) TextButton(onClick = { contact = null }) { Text("Clear person") }
+                    }
+                } else if (people.size < 2) {
+                    TextButton(onClick = onQuickAddPerson) { Text("Add a person for this entry") }
+                } else LedgerCard(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), cornerRadius = 16.dp) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         PersonSelectorDropdown(
                             label = "From (Giver)",
@@ -248,29 +276,8 @@ fun TransactionFormDialog(
                     }
                 }
 
-                Text("Transaction type", style = MaterialTheme.typography.labelLarge)
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(
-                        TransactionType.MONEY_GIVEN,
-                        TransactionType.MONEY_RECEIVED,
-                        TransactionType.PARTIAL_REPAYMENT,
-                        TransactionType.FULL_REPAYMENT,
-                        TransactionType.ADJUSTMENT,
-                        TransactionType.REFUND,
-                        TransactionType.SETTLEMENT,
-                        TransactionType.OTHER
-                    ).forEach { type ->
-                        FilterChip(
-                            selected = transactionType == type,
-                            onClick = { transactionType = type },
-                            label = { Text(type.label) }
-                        )
-                    }
-                }
-
+                OutlinedTextField(title, { title = it }, label = { Text("Title") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(), supportingText = { Text("Attach a receipt from the saved entry.") })
                 OutlinedTextField(
                     value = description,
                     onValueChange = { description = it },
@@ -338,10 +345,13 @@ fun TransactionFormDialog(
                 }
 
                 TextButton(onClick = { showMoreDetails = !showMoreDetails }) {
-                    Text(if (showMoreDetails) "Hide extra details" else "More details (category text, method, reference, notes)")
+                    Text(if (showMoreDetails) "Hide extra details" else "More details · tags, due date, notes")
                 }
 
                 if (showMoreDetails) {
+                    OutlinedTextField(tagsText, { tagsText = it }, label = { Text("Tags, separated by commas") }, singleLine = true)
+                    OutlinedTextField(dueDate, { dueDate = it.trim() }, label = { Text("Due date · YYYY-MM-DD") }, singleLine = true,
+                        isError = dueDate.isNotBlank() && dueAt == null)
                     OutlinedTextField(
                         value = category,
                         onValueChange = { category = it },
@@ -383,6 +393,10 @@ fun TransactionFormDialog(
 
                 Button(
                     onClick = {
+                        val fromPersonId = if (!transactionType.personal) fromPersonId else
+                            if (transactionType == TransactionType.EXPENSE) selfId else contact ?: selfId
+                        val toPersonId = if (!transactionType.personal) toPersonId else
+                            if (transactionType == TransactionType.EXPENSE) contact ?: selfId else selfId
                         val parsedPaise = MoneyUtils.parseToPaise(amountText)
                         val localTime = runCatching { LocalTime.parse(timeText.trim()) }.getOrNull()
                         val exactDateMillis = localTime?.let {
@@ -391,8 +405,14 @@ fun TransactionFormDialog(
                         when {
                             fromPersonId == 0L || toPersonId == 0L ->
                                 errorMsg = "Select both From and To people"
-                            fromPersonId == toPersonId ->
+                            fromPersonId == toPersonId && !transactionType.personal ->
                                 errorMsg = "From and To must be different people"
+                            transactionType == TransactionType.EXPENSE && fromPersonId != selfPerson?.id ->
+                                errorMsg = "Choose yourself as the payer for a purchase"
+                            transactionType in listOf(TransactionType.INCOME, TransactionType.PURCHASE_REFUND) && toPersonId != selfPerson?.id ->
+                                errorMsg = "Choose yourself as the recipient"
+                            dueDate.isNotBlank() && dueAt == null ->
+                                errorMsg = "Enter a valid due date or clear the field"
                             parsedPaise == null ->
                                 errorMsg = "Enter a valid positive amount (max 2 decimals)"
                             exactDateMillis == null ->
@@ -408,7 +428,10 @@ fun TransactionFormDialog(
                                 notes.trim().ifEmpty { null },
                                 paymentMethod.trim().ifEmpty { null },
                                 reference.trim().ifEmpty { null },
-                                accountId
+                                accountId,
+                                if (tagsText == initialTransaction?.tags?.joinToString()) initialTransaction.tags
+                                else tagsText.split(',', '|').map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+                                dueAt, title.trim().ifBlank { null }
                             )
                         }
                     },

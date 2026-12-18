@@ -24,6 +24,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.Savings
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Assessment
@@ -97,6 +99,7 @@ sealed class AppRoute(val route: String) {
     data object People : AppRoute("people")
     data object Transactions : AppRoute("transactions")
     data object Settings : AppRoute("settings")
+    data object Planning : AppRoute("planning")
     data object Accounts : AppRoute("accounts")
     data object Analytics : AppRoute("analytics")
     data object Calendar : AppRoute("calendar")
@@ -119,6 +122,7 @@ private val allNavigationItems = listOf(
     NavDestinationItem(AppRoute.Dashboard.route, "Home", "Balances & overview", Icons.Default.Dashboard),
     NavDestinationItem(AppRoute.People.route, "People", "Contacts & balances", Icons.Default.People),
     NavDestinationItem(AppRoute.Transactions.route, "Activity", "All recorded entries", Icons.AutoMirrored.Filled.ReceiptLong),
+    NavDestinationItem(AppRoute.Planning.route, "Planning", "Budgets & savings", Icons.Default.Savings),
     NavDestinationItem(AppRoute.Accounts.route, "Accounts", "Cash, bank & UPI", Icons.Default.AccountBalanceWallet),
     NavDestinationItem(AppRoute.Analytics.route, "Analytics", "Flow & category charts", Icons.Default.AutoGraph),
     NavDestinationItem(AppRoute.Calendar.route, "Calendar", "Daily activity view", Icons.Default.CalendarMonth),
@@ -133,6 +137,12 @@ private val allNavigationItems = listOf(
 fun AppNavHost(viewModel: LedgerViewModel) {
     val navController = rememberNavController()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    if (!uiState.isReady) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            androidx.compose.material3.CircularProgressIndicator()
+        }
+        return
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val bottomTabs = remember(uiState.settings.bottomNavigationRoutes) {
         uiState.settings.bottomNavigationRoutes.mapNotNull { route ->
@@ -191,10 +201,10 @@ fun AppNavHost(viewModel: LedgerViewModel) {
                 repaymentToPersonId = null
             },
             onQuickAddPerson = { showQuickAddPerson = true },
-            onSave = { fromId, toId, amountInput, desc, category, dateMillis, type, notes, method, reference, accountId ->
+            onSave = { fromId, toId, amountInput, desc, category, dateMillis, type, notes, method, reference, accountId, tags, dueAt, title ->
                 val existing = editingTransaction
                 if (existing == null) {
-                    viewModel.addTransaction(fromId, toId, amountInput, desc, category, dateMillis, type, notes, method, reference, accountId) {
+                    viewModel.addTransaction(fromId, toId, amountInput, desc, category, dateMillis, type, notes, method, reference, accountId, tags, dueAt, title) {
                         showTransactionForm = false
                         duplicatingTransaction = null
                         preselectedPersonId = null
@@ -202,7 +212,7 @@ fun AppNavHost(viewModel: LedgerViewModel) {
                         repaymentToPersonId = null
                     }
                 } else {
-                    viewModel.updateTransaction(existing, fromId, toId, amountInput, desc, category, dateMillis, type, notes, method, reference, accountId) {
+                    viewModel.updateTransaction(existing, fromId, toId, amountInput, desc, category, dateMillis, type, notes, method, reference, accountId, tags, dueAt, title) {
                         editingTransaction = null
                     }
                 }
@@ -214,14 +224,18 @@ fun AppNavHost(viewModel: LedgerViewModel) {
     val currentDestination = navBackStackEntry?.destination
     val topLevelRoutes = setOf(
         AppRoute.Dashboard.route, AppRoute.People.route, AppRoute.Transactions.route,
-        AppRoute.Accounts.route, AppRoute.Analytics.route, AppRoute.Calendar.route,
+        AppRoute.Planning.route, AppRoute.Accounts.route, AppRoute.Analytics.route, AppRoute.Calendar.route,
         AppRoute.Reports.route, AppRoute.Recurring.route, AppRoute.Settings.route,
         AppRoute.FinalSettlement.route
     )
     val showBottomBar = currentDestination?.hierarchy?.any { it.route in topLevelRoutes } == true
-    val style = uiState.settings.navigationStyle
+    val style = if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 840) NavigationStyle.RAIL else uiState.settings.navigationStyle
 
+    val feedback = androidx.compose.ui.platform.LocalHapticFeedback.current
     val openRoute: (String) -> Unit = { route ->
+        if (uiState.settings.display.haptics && currentDestination?.route != route) {
+            feedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+        }
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
             launchSingleTop = true
@@ -239,6 +253,7 @@ fun AppNavHost(viewModel: LedgerViewModel) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
+                    .verticalScroll(rememberScrollState())
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -341,34 +356,17 @@ fun AppNavHost(viewModel: LedgerViewModel) {
                 modifier = Modifier
                     .padding(innerPadding)
                     .then(if (showBottomBar && style == NavigationStyle.RAIL) Modifier.padding(start = 86.dp) else Modifier),
-                enterTransition = { fadeIn(tween(140)) },
-                exitTransition = { fadeOut(tween(100)) },
-                popEnterTransition = { fadeIn(tween(140)) },
-                popExitTransition = { fadeOut(tween(100)) }
+                enterTransition = { fadeIn(tween(if (uiState.settings.display.reduceMotion) 0 else 140)) },
+                exitTransition = { fadeOut(tween(if (uiState.settings.display.reduceMotion) 0 else 100)) },
+                popEnterTransition = { fadeIn(tween(if (uiState.settings.display.reduceMotion) 0 else 140)) },
+                popExitTransition = { fadeOut(tween(if (uiState.settings.display.reduceMotion) 0 else 100)) }
             ) {
                 composable(AppRoute.Dashboard.route) {
-                    DashboardScreen(
-                        summary = uiState.dashboardSummary,
-                        transactions = uiState.allTransactions,
-                        currency = uiState.settings.currency,
-                        onOpenFinalSettlement = {
-                            navController.navigate(AppRoute.FinalSettlement.route)
-                        },
-                        onOpenPersonDetail = { personId ->
-                            navController.navigate(AppRoute.PersonDetail.create(personId))
-                        },
-                        onOpenAllTransactions = { openRoute(AppRoute.Transactions.route) },
-                        onOpenAllPeople = { openRoute(AppRoute.People.route) },
-                        onAddPersonClick = { showQuickAddPerson = true },
-                        onOpenSettings = { navController.navigate(AppRoute.Settings.route) },
+                    val plans by viewModel.plans.collectAsStateWithLifecycle()
+                    DashboardScreen(uiState, plans, openRoute,
                         onToggleHideBalances = {
                             viewModel.updateHideBalancesOnDashboard(!uiState.settings.hideBalancesOnDashboard)
                         },
-                        layout = uiState.settings.dashboardLayout,
-                        hideBalances = uiState.settings.hideBalancesOnDashboard,
-                        showCharts = uiState.settings.showDashboardCharts,
-                        showStatistics = uiState.settings.showDashboardStatistics,
-                        showRecent = uiState.settings.showDashboardRecent,
                         onAddTransactionClick = {
                             preselectedPersonId = null
                             editingTransaction = null
@@ -381,7 +379,7 @@ fun AppNavHost(viewModel: LedgerViewModel) {
                 composable(AppRoute.People.route) {
                     PeopleScreen(
                         peopleSummaries = uiState.dashboardSummary?.peopleSummaries.orEmpty(),
-                        searchQuery = uiState.peopleSearchQuery,
+                        searchQuery = viewModel.peopleSearch.collectAsStateWithLifecycle().value,
                         currency = uiState.settings.currency,
                         onSearchQueryChange = viewModel::setPeopleSearchQuery,
                         onPersonClick = { personId ->
@@ -401,10 +399,13 @@ fun AppNavHost(viewModel: LedgerViewModel) {
 
                 composable(AppRoute.Transactions.route) {
                     TransactionsScreen(
-                        transactions = uiState.filteredTransactions,
+                        results = viewModel.results.collectAsStateWithLifecycle().value,
+                        allRows = uiState.allTransactions,
+                        onRecover = viewModel::recover,
+                        history = viewModel::history,
                         allPeople = uiState.allPeople,
                         accounts = uiState.accounts,
-                        filter = uiState.filter,
+                        filter = viewModel.filter.collectAsStateWithLifecycle().value,
                         currency = uiState.settings.currency,
                         onUpdateFilter = viewModel::updateTransactionFilter,
                         onClearFilters = viewModel::clearTransactionFilters,
@@ -428,8 +429,14 @@ fun AppNavHost(viewModel: LedgerViewModel) {
                     )
                 }
 
+                composable(AppRoute.Planning.route) {
+                    val plans by viewModel.plans.collectAsStateWithLifecycle()
+                    com.personalmoneytracker.ui.screens.PlanningScreen(plans, uiState.allTransactions,
+                        uiState.selfPerson?.id ?: 0L, uiState.settings.currency, viewModel::changePlan)
+                }
                 composable(AppRoute.Accounts.route) {
                     AccountsScreen(
+                        transactions = uiState.allTransactions, transfers = uiState.accountTransfers, self = uiState.selfPerson?.id ?: 0L,
                         balances = uiState.accountBalances,
                         accounts = uiState.accounts,
                         currency = uiState.settings.currency,
@@ -454,7 +461,9 @@ fun AppNavHost(viewModel: LedgerViewModel) {
                 }
 
                 composable(AppRoute.Calendar.route) {
+                    val plans by viewModel.plans.collectAsStateWithLifecycle()
                     CalendarScreen(
+                        plans = plans, schedules = uiState.recurringTemplates,
                         people = uiState.allPeople,
                         transactions = uiState.allTransactions,
                         selfId = uiState.selfPerson?.id ?: 0L,
@@ -491,6 +500,7 @@ fun AppNavHost(viewModel: LedgerViewModel) {
                         settings = uiState.settings,
                         importPreview = uiState.importPreview,
                         onUpdateSelfName = viewModel::updateSelfName,
+                        onDisplay = viewModel::updateDisplay,
                         onUpdateTheme = viewModel::updateThemeMode,
                         onUpdateCurrency = viewModel::updateCurrency,
                         onUpdateGlassIntensity = viewModel::updateGlassIntensity,
@@ -531,7 +541,7 @@ fun AppNavHost(viewModel: LedgerViewModel) {
                     val personId = backStackEntry.arguments?.getLong("personId") ?: 0L
                     val detail by remember(personId) {
                         viewModel.personDetailFlow(personId)
-                    }.collectAsStateWithLifecycle()
+                    }.collectAsStateWithLifecycle(initialValue = null)
 
                     PersonDetailScreen(
                         detail = detail,
@@ -570,6 +580,19 @@ fun AppNavHost(viewModel: LedgerViewModel) {
                 }
             }
 
+            if (currentDestination?.route !in listOf("dashboard", "transactions") && showBottomBar) {
+                androidx.compose.material3.SmallFloatingActionButton(
+                    modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
+                        .padding(end = 16.dp, bottom = if (style == NavigationStyle.RAIL) 16.dp else 100.dp),
+                    onClick = {
+                        preselectedPersonId = null
+                        repaymentFromPersonId = null
+                        repaymentToPersonId = null
+                        showTransactionForm = true
+                    }
+                ) { Icon(Icons.Default.Add, "Add transaction") }
+            }
+
             if (showBottomBar && style == NavigationStyle.RAIL) {
                 GlassSurface(
                     modifier = Modifier
@@ -580,11 +603,12 @@ fun AppNavHost(viewModel: LedgerViewModel) {
                         .padding(start = 8.dp, top = 12.dp, bottom = 12.dp)
                         .width(76.dp),
                     shape = RoundedCornerShape(24.dp),
-                    shadowElevation = 6.dp
+                    shadowElevation = 2.dp
                 ) {
                     Column(
                         Modifier
                             .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
                             .padding(horizontal = 6.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
@@ -599,7 +623,9 @@ fun AppNavHost(viewModel: LedgerViewModel) {
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
-                        Spacer(Modifier.weight(1f))
+                        allNavigationItems.filter { it.route in listOf("analytics","planning","calendar") && it !in bottomTabs }.forEach { tab ->
+                            NavTabButton(tab.label, tab.icon, currentDestination?.route == tab.route, { openRoute(tab.route) }, Modifier.fillMaxWidth())
+                        }
                         NavTabButton(
                             label = "More",
                             icon = Icons.Default.MoreHoriz,
@@ -735,10 +761,10 @@ private fun NavTabButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    val tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
         modifier = modifier
             .padding(horizontal = 2.dp)
             .clip(RoundedCornerShape(18.dp))

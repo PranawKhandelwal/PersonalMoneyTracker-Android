@@ -29,7 +29,7 @@ object SettlementCalculator {
         people: List<Person>,
         transactions: List<LedgerTransaction>
     ): SettlementSummary {
-        val activeTransactions = FinancialCalculator.active(transactions)
+        val activeTransactions = FinancialCalculator.debtEntries(transactions)
         if (people.isEmpty()) {
             return SettlementSummary(
                 personBalances = emptyList(),
@@ -91,49 +91,25 @@ object SettlementCalculator {
 
         val result = mutableListOf<SettlementSuggestion>()
 
-        // Pass 1: Exact-amount opposite matches
-        val dIter = debtors.iterator()
-        while (dIter.hasNext()) {
-            val debtor = dIter.next()
-            val exactCreditorIndex = creditors.indexOfFirst { it.amount == debtor.amount && it.amount > 0L }
-            if (exactCreditorIndex >= 0) {
-                val creditor = creditors[exactCreditorIndex]
-                result.add(
-                    SettlementSuggestion(
-                        fromPerson = debtor.person,
-                        toPerson = creditor.person,
-                        amountPaise = debtor.amount
-                    )
-                )
-                creditors.removeAt(exactCreditorIndex)
-                dIter.remove()
-            }
+        val byAmount = creditors.groupBy { it.amount }.mapValues { ArrayDeque(it.value) }
+        val priority = compareByDescending<MutableBalance> { it.amount }.thenBy { it.person.id }
+        val owing = java.util.PriorityQueue(priority)
+        val owed = java.util.PriorityQueue(priority)
+        for (debtor in debtors) {
+            val match = byAmount[debtor.amount]?.removeFirstOrNull()
+            if (match == null) owing.add(debtor)
+            else result.add(SettlementSuggestion(debtor.person, match.person, debtor.amount))
         }
-
-        // Pass 2: Greedy largest-debtor to largest-creditor matching
-        while (debtors.isNotEmpty() && creditors.isNotEmpty()) {
-            debtors.sortByDescending { it.amount }
-            creditors.sortByDescending { it.amount }
-
-            val debtor = debtors.first()
-            val creditor = creditors.first()
+        byAmount.values.forEach { owed.addAll(it) }
+        while (owing.isNotEmpty() && owed.isNotEmpty()) {
+            val debtor = owing.remove()
+            val creditor = owed.remove()
             val transfer = minOf(debtor.amount, creditor.amount)
-
-            if (transfer > 0L) {
-                result.add(
-                    SettlementSuggestion(
-                        fromPerson = debtor.person,
-                        toPerson = creditor.person,
-                        amountPaise = transfer
-                    )
-                )
-            }
-
+            result.add(SettlementSuggestion(debtor.person, creditor.person, transfer))
             debtor.amount -= transfer
             creditor.amount -= transfer
-
-            if (debtor.amount == 0L) debtors.removeAt(0)
-            if (creditor.amount == 0L) creditors.removeAt(0)
+            if (debtor.amount > 0) owing.add(debtor)
+            if (creditor.amount > 0) owed.add(creditor)
         }
 
         return result
@@ -142,25 +118,23 @@ object SettlementCalculator {
     fun buildDashboardSummary(
         selfPerson: Person,
         people: List<Person>,
-        transactions: List<LedgerTransaction>
+        transactions: List<LedgerTransaction>,
+        settlement: SettlementSummary = calculateSettlement(people, transactions)
     ): DashboardSummary {
-        val activeTransactions = FinancialCalculator.active(transactions)
+        val activeTransactions = FinancialCalculator.debtEntries(transactions)
         val personMap = people.associateBy { it.id }
-        val settlement = calculateSettlement(people, activeTransactions)
         val networkBalanceMap = settlement.personBalances.associate { it.person.id to it.netBalancePaise }
 
-        val totalMoneyIGave = activeTransactions
-            .filter { it.fromPersonId == selfPerson.id }
-            .sumOf { it.amountPaise }
-
-        val otherPeople = people.filter { !it.isSelf }
-        val peopleSummaries = otherPeople.map { other ->
-            val givenByMe = activeTransactions
-                .filter { it.fromPersonId == selfPerson.id && it.toPersonId == other.id }
-                .sumOf { it.amountPaise }
-            val receivedByMe = activeTransactions
-                .filter { it.fromPersonId == other.id && it.toPersonId == selfPerson.id }
-                .sumOf { it.amountPaise }
+        val outgoing = HashMap<Long, Long>()
+        val incoming = HashMap<Long, Long>()
+        for (row in activeTransactions) {
+            if (row.fromPersonId == selfPerson.id) outgoing[row.toPersonId] = (outgoing[row.toPersonId] ?: 0L) + row.amountPaise
+            if (row.toPersonId == selfPerson.id) incoming[row.fromPersonId] = (incoming[row.fromPersonId] ?: 0L) + row.amountPaise
+        }
+        val totalMoneyIGave = outgoing.values.sum()
+        val peopleSummaries = people.filterNot { it.isSelf }.map { other ->
+            val givenByMe = outgoing[other.id] ?: 0L
+            val receivedByMe = incoming[other.id] ?: 0L
             val directNet = givenByMe - receivedByMe
             val status = when {
                 directNet > 0L -> BalanceStatus.THEY_OWE_ME
@@ -188,7 +162,7 @@ object SettlementCalculator {
             .filter { it.netBalanceWithMePaise < 0L }
             .sumOf { -it.netBalanceWithMePaise }
 
-        val recent = activeTransactions
+        val recent = FinancialCalculator.active(transactions)
             .sortedWith(compareByDescending<LedgerTransaction> { it.dateMillis }.thenByDescending { it.createdAt })
             .take(8)
             .mapNotNull { tx ->
@@ -196,10 +170,10 @@ object SettlementCalculator {
                 val to = personMap[tx.toPersonId] ?: return@mapNotNull null
                 TransactionWithNames(
                     transaction = tx,
-                    fromName = from.name,
-                    toName = to.name,
-                    fromIsSelf = from.isSelf,
-                    toIsSelf = to.isSelf
+                    fromName = if (tx.standalone && tx.receivedBy(tx.toPersonId)) tx.externalLabel else from.name,
+                    toName = if (tx.standalone && tx.paidBy(tx.fromPersonId)) tx.externalLabel else to.name,
+                    fromIsSelf = from.isSelf && tx.paidBy(from.id),
+                    toIsSelf = to.isSelf && tx.receivedBy(to.id)
                 )
             }
 
@@ -220,11 +194,11 @@ object SettlementCalculator {
         selfPerson: Person,
         targetPerson: Person,
         allPeople: List<Person>,
-        transactions: List<LedgerTransaction>
+        transactions: List<LedgerTransaction>,
+        settlement: SettlementSummary = calculateSettlement(allPeople, transactions)
     ): PersonDetailSummary {
-        val activeTransactions = FinancialCalculator.active(transactions)
+        val activeTransactions = FinancialCalculator.debtEntries(transactions)
         val personMap = allPeople.associateBy { it.id }
-        val settlement = calculateSettlement(allPeople, activeTransactions)
         val networkBalance = settlement.personBalances
             .firstOrNull { it.person.id == targetPerson.id }
             ?.netBalancePaise ?: 0L
@@ -241,7 +215,7 @@ object SettlementCalculator {
         val theyOweMe = if (directNet > 0L) directNet else 0L
         val iOweThem = if (directNet < 0L) -directNet else 0L
 
-        val personTransactions = activeTransactions
+        val personTransactions = FinancialCalculator.active(transactions)
             .filter { it.fromPersonId == targetPerson.id || it.toPersonId == targetPerson.id }
             .sortedWith(compareByDescending<LedgerTransaction> { it.dateMillis }.thenByDescending { it.createdAt })
             .mapNotNull { tx ->
@@ -249,10 +223,10 @@ object SettlementCalculator {
                 val to = personMap[tx.toPersonId] ?: return@mapNotNull null
                 TransactionWithNames(
                     transaction = tx,
-                    fromName = from.name,
-                    toName = to.name,
-                    fromIsSelf = from.isSelf,
-                    toIsSelf = to.isSelf
+                    fromName = if (tx.standalone && tx.receivedBy(tx.toPersonId)) tx.externalLabel else from.name,
+                    toName = if (tx.standalone && tx.paidBy(tx.fromPersonId)) tx.externalLabel else to.name,
+                    fromIsSelf = from.isSelf && tx.paidBy(from.id),
+                    toIsSelf = to.isSelf && tx.receivedBy(to.id)
                 )
             }
 

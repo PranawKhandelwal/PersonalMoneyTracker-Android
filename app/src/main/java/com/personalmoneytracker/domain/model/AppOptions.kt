@@ -31,12 +31,12 @@ enum class ThemeMode(val label: String) {
 }
 
 enum class DashboardLayout(val label: String) {
-    APPLE_FINANCE("Apple Finance"),
-    PROFESSIONAL("Professional"),
+    APPLE_FINANCE("Overview"),
+    PROFESSIONAL("Accounts first"),
     MINIMAL("Minimal"),
     ANALYTICAL("Analytical"),
     PERSONAL_LEDGER("Personal ledger"),
-    LIQUID_GLASS("Liquid Glass");
+    LIQUID_GLASS("Goals first");
 
     companion object {
         fun fromName(value: String?): DashboardLayout = entries.firstOrNull { it.name == value } ?: APPLE_FINANCE

@@ -10,6 +10,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -187,6 +191,7 @@ private val AppTypography = Typography(
 
 @Composable
 fun PersonalMoneyTrackerTheme(
+    display: com.personalmoneytracker.data.preferences.DisplayOptions = com.personalmoneytracker.data.preferences.DisplayOptions(),
     themeMode: ThemeMode = ThemeMode.LIGHT,
     glassIntensity: GlassIntensity = GlassIntensity.BALANCED,
     reducedTransparency: Boolean = false,
@@ -199,7 +204,26 @@ fun PersonalMoneyTrackerTheme(
         ThemeMode.DARK -> true
     }
 
-    val colorScheme = if (isDark) DarkColorScheme else LightColorScheme
+    val base = if (isDark) DarkColorScheme else LightColorScheme
+    val tint = Color(0xff000000L or display.accent.toLong(16))
+    var primary = tint
+    while (if (isDark) primary.luminance() < .42f else primary.luminance() > .15f) {
+        primary = lerp(primary, if (isDark) Color.White else Color.Black, .10f)
+    }
+    val foreground = if (isDark) Color.Black else Color.White
+    val colorScheme = base.copy(
+        primary = primary, onPrimary = foreground,
+        primaryContainer = lerp(base.surface, tint, if (isDark) .24f else .13f),
+        onPrimaryContainer = base.onSurface,
+        surfaceTint = primary,
+        background = lerp(base.surface, tint, .035f),
+        surfaceVariant = lerp(base.surface, tint, .085f),
+        onSurfaceVariant = if (highContrast) base.onSurface else base.onSurfaceVariant,
+        outline = if (highContrast) base.onSurfaceVariant else base.outline
+    )
+    val device = LocalDensity.current
+    val density = Density(device.density * display.density / 100f, device.fontScale * display.font / display.density)
+
     val financeColors = if (isDark) {
         SemanticFinanceColors(
             receiveText = ReceiveGreenDark,
@@ -237,6 +261,7 @@ fun PersonalMoneyTrackerTheme(
     }
 
     CompositionLocalProvider(
+        LocalDensity provides density,
         LocalFinanceColors provides financeColors,
         LocalGlassAppearance provides GlassAppearance(glassIntensity, reducedTransparency, highContrast)
     ) {

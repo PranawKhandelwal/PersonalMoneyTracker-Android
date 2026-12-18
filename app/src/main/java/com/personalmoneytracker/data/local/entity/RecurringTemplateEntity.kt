@@ -23,6 +23,7 @@ data class RecurringTemplateEntity(
     val category: String? = null,
     val paymentMethod: String? = null,
     val frequency: String,
+    @androidx.room.ColumnInfo(defaultValue = "'TRANSFER'") val transactionType: String = "TRANSFER",
     val intervalCount: Int = 1,
     val startAt: Long,
     val endAt: Long? = null,

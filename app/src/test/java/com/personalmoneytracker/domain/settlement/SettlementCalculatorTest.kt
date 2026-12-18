@@ -10,6 +10,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettlementCalculatorTest {
+    @Test fun displayFormatsLeavePaiseInputsUnchanged() {
+        val original = MoneyUtils.display
+        val date = com.personalmoneytracker.domain.util.DateUtils
+        val day = date.startOfDayMillis(java.time.LocalDate.of(2026,12,18))
+        try {
+            MoneyUtils.display = original.copy(grouping = 1, date = 1, decimals = true)
+            assertEquals("₹1,23,456.00", MoneyUtils.formatAmount(12345600L))
+            assertEquals("18/12/2026", date.formatDate(day))
+            MoneyUtils.display = original.copy(grouping = 2, date = 2)
+            assertEquals("-₹123,456.01", MoneyUtils.formatAmount(-12345601L))
+            assertEquals("12/18/2026", date.formatDate(day))
+            assertEquals("123456.01", MoneyUtils.paiseToPlainString(12345601L))
+            assertEquals(12345601L, MoneyUtils.parseToPaise("123456.01"))
+        } finally { MoneyUtils.display = original }
+    }
+
 
     private val pranaw = Person(1L, "Pranaw", null, null, isSelf = true, createdAt = 1L)
     private val rahul = Person(2L, "Rahul", null, null, isSelf = false, createdAt = 2L)

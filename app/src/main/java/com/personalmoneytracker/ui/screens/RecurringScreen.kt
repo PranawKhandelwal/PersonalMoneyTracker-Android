@@ -1,5 +1,6 @@
 package com.personalmoneytracker.ui.screens
 
+import com.personalmoneytracker.domain.model.TransactionType
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -67,7 +68,7 @@ fun RecurringScreen(
     people: List<Person>,
     templates: List<RecurringTransactionTemplate>,
     currency: CurrencyOption,
-    onAddTemplate: (String, Long, Long, String, String?, String?, RecurringFrequency, Int, Long, Long?) -> Unit,
+    onAddTemplate: (String, Long, Long, String, String?, String?, RecurringFrequency, Int, Long, Long?, TransactionType) -> Unit,
     onRecordDue: (RecurringTransactionTemplate) -> Unit,
     onSetActive: (RecurringTransactionTemplate, Boolean) -> Unit,
     onDelete: (RecurringTransactionTemplate) -> Unit,
@@ -86,6 +87,9 @@ fun RecurringScreen(
         var amount by remember { mutableStateOf("") }
         var description by remember { mutableStateOf("") }
         var category by remember { mutableStateOf("") }
+        var kind by remember { mutableStateOf(TransactionType.EXPENSE) }
+        val selfId = people.firstOrNull { it.isSelf }?.id
+        val directionValid = if (kind.personal) selfId != null else people.size >= 2 && fromId != toId
         var frequency by remember { mutableStateOf(RecurringFrequency.MONTHLY) }
         var interval by remember { mutableStateOf("7") }
         var start by remember { mutableLongStateOf(DateUtils.startOfDayMillis(LocalDate.now())) }
@@ -111,11 +115,17 @@ fun RecurringScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(label, { label = it }, label = { Text("Schedule name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                if (people.size >= 2) {
+                if (!kind.personal && people.size >= 2) {
                     PersonSelectorDropdown("From", people, fromId, onSelect = { fromId = it })
                     PersonSelectorDropdown("To", people, toId, onSelect = { toId = it })
                 }
                 OutlinedTextField(amount, { amount = it }, label = { Text("Amount (${currency.symbol})") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(TransactionType.INCOME, TransactionType.EXPENSE, TransactionType.PARTIAL_REPAYMENT, TransactionType.TRANSFER).forEach { option ->
+                        FilterChip(kind == option, { kind = option }, label = { Text(option.label) })
+                    }
+                }
+                if (!directionValid) Text("Choose two different people for this schedule.")
                 Text("Repeat", style = MaterialTheme.typography.labelLarge)
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -152,9 +162,9 @@ fun RecurringScreen(
                 }
                 OutlinedTextField(description, { description = it }, label = { Text("Description") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Button(
-                    enabled = label.isNotBlank() && people.size >= 2 && fromId != toId && MoneyUtils.parseToPaise(amount) != null && (end == null || end!! >= start),
+                    enabled = directionValid && (frequency != RecurringFrequency.CUSTOM || (interval.toIntOrNull() ?: 0) > 0) && label.isNotBlank() && MoneyUtils.parseToPaise(amount) != null && (end == null || end!! >= start),
                     onClick = {
-                        onAddTemplate(label, fromId, toId, amount, description.takeIf { it.isNotBlank() }, category.takeIf { it.isNotBlank() }, frequency, interval.toIntOrNull() ?: 7, start, end)
+                        onAddTemplate(label, if (kind.personal) requireNotNull(selfId) else fromId, if (kind.personal) requireNotNull(selfId) else toId, amount, description.takeIf { it.isNotBlank() }, category.takeIf { it.isNotBlank() }, frequency, interval.toIntOrNull() ?: 7, start, end, kind)
                         showAdd = false
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -262,7 +272,7 @@ fun RecurringScreen(
                                         }
                                     }
                                 }
-                                Text("$fromName → $toName · ${template.frequency.label}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text((if (template.fromPersonId == template.toPersonId) "" else "$fromName → $toName · ") + "${template.transactionType.label} · ${template.frequency.label}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Text(MoneyUtils.formatAmount(template.amountPaise, currency), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         }

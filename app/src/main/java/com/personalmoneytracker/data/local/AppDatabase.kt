@@ -30,12 +30,14 @@ import com.personalmoneytracker.data.local.entity.RecurringTemplateEntity
         SettlementBatchEntity::class,
         SettlementAuditEventEntity::class,
         TransactionRevisionEntity::class,
-        RecurringTemplateEntity::class
+        RecurringTemplateEntity::class, Plan::class, EntryDetails::class
     ],
-    version = 2,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
+    abstract fun details(): EntryDetailsDao
+    abstract fun plans(): PlanDao
     abstract fun personDao(): PersonDao
     abstract fun transactionDao(): TransactionDao
     abstract fun accountDao(): AccountDao
@@ -53,7 +55,20 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "personal_money_tracker.db"
-                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE entry_details (entryId INTEGER NOT NULL PRIMARY KEY, title TEXT, receipt TEXT, FOREIGN KEY(entryId) REFERENCES transactions(id) ON DELETE CASCADE)")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE recurring_templates ADD COLUMN transactionType TEXT NOT NULL DEFAULT 'TRANSFER'")
+                db.execSQL("CREATE TABLE plans (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, goal INTEGER NOT NULL, category TEXT NOT NULL, target INTEGER NOT NULL, saved INTEGER NOT NULL, startDay INTEGER NOT NULL, endDay INTEGER NOT NULL)")
             }
         }
 

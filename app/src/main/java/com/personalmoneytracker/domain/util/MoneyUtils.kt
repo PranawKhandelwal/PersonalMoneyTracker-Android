@@ -12,6 +12,11 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 object MoneyUtils {
+    private val options = androidx.compose.runtime.mutableStateOf(com.personalmoneytracker.data.preferences.DisplayOptions())
+    var display: com.personalmoneytracker.data.preferences.DisplayOptions
+        get() = options.value
+        set(value) { options.value = value }
+
     private val hundred = BigDecimal(100)
 
     /**
@@ -58,14 +63,14 @@ object MoneyUtils {
         val major = absPaise / 100
         val minor = absPaise % 100
 
-        val formattedMajor = if (currency.useIndianGrouping) {
+        val formattedMajor = if (display.grouping == 1 || (display.grouping == 0 && currency.useIndianGrouping)) {
             formatIndianInteger(major)
         } else {
             val df = DecimalFormat("#,##0", DecimalFormatSymbols(Locale.US))
             df.format(major)
         }
 
-        val amountText = if (minor == 0L) {
+        val amountText = if (minor == 0L && !display.decimals) {
             "${currency.symbol}$formattedMajor"
         } else {
             "${currency.symbol}$formattedMajor.${minor.toString().padStart(2, '0')}"
@@ -96,15 +101,19 @@ object MoneyUtils {
 }
 
 object DateUtils {
-    private val displayFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
+    private val displayFormats = listOf("dd MMM yyyy","dd/MM/yyyy","MM/dd/yyyy","yyyy-MM-dd").map {
+        DateTimeFormatter.ofPattern(it, Locale.ENGLISH)
+    }
     private val fileFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.ENGLISH)
     private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ENGLISH)
 
-    fun formatDate(millis: Long): String {
+    fun formatDate(millis: Long): String = formatDate(millis, MoneyUtils.display.date)
+
+    fun formatDate(millis: Long, style: Int): String {
         val localDate = Instant.ofEpochMilli(millis)
             .atZone(ZoneId.systemDefault())
             .toLocalDate()
-        return localDate.format(displayFormatter)
+        return localDate.format(displayFormats[style])
     }
 
     fun formatFileDate(millis: Long = System.currentTimeMillis()): String {

@@ -14,19 +14,47 @@ import java.time.ZoneId
 /** Shared exact-minor-unit calculations for reports, dashboard, and account balances. */
 object FinancialCalculator {
     fun active(transactions: List<LedgerTransaction>): List<LedgerTransaction> =
-        transactions.filter { it.voidedAt == null && it.amountPaise > 0L && it.fromPersonId != it.toPersonId }
+        transactions.filter { it.voidedAt == null && it.amountPaise > 0L && (it.fromPersonId != it.toPersonId || it.standalone) }
+
+    fun debtEntries(transactions: List<LedgerTransaction>) = active(transactions).filter {
+        when (it.transactionType) {
+            TransactionType.INCOME, TransactionType.EXPENSE, TransactionType.PURCHASE_REFUND -> false
+            else -> true
+        }
+    }
+
+    data class Earnings(val income: Long, val spending: Long) {
+        val saved get() = Math.subtractExact(income, spending)
+        val savingsPercent get() = if (income == 0L) null else
+            saved.toBigDecimal().movePointRight(2).divide(income.toBigDecimal(), 1, java.math.RoundingMode.HALF_UP)
+    }
+
+    fun earnings(selfId: Long, transactions: List<LedgerTransaction>): Earnings {
+        var income = 0L
+        var spending = 0L
+        for (tx in active(transactions)) {
+            when (tx.transactionType) {
+                TransactionType.INCOME -> if (tx.toPersonId == selfId) income = Math.addExact(income, tx.amountPaise)
+                TransactionType.EXPENSE -> if (tx.fromPersonId == selfId) spending = Math.addExact(spending, tx.amountPaise)
+                TransactionType.PURCHASE_REFUND -> if (tx.toPersonId == selfId) spending = Math.subtractExact(spending, tx.amountPaise)
+                else -> Unit
+            }
+        }
+        return Earnings(income, spending)
+    }
 
     fun snapshot(
         selfPerson: Person,
         people: List<Person>,
-        transactions: List<LedgerTransaction>
+        transactions: List<LedgerTransaction>,
+        summary: com.personalmoneytracker.domain.model.DashboardSummary =
+            SettlementCalculator.buildDashboardSummary(selfPerson, people, transactions)
     ): FinancialSnapshot {
-        val active = active(transactions)
+        val active = debtEntries(transactions)
         val incoming = active.filter { it.toPersonId == selfPerson.id && it.fromPersonId != selfPerson.id }
         val outgoing = active.filter { it.fromPersonId == selfPerson.id && it.toPersonId != selfPerson.id }
         val repaidToMe = incoming.filter(::isRepayment).sumOf { it.amountPaise }
         val repaidByMe = outgoing.filter(::isRepayment).sumOf { it.amountPaise }
-        val summary = SettlementCalculator.buildDashboardSummary(selfPerson, people, active)
         val pending = summary.peopleSummaries.count { it.netBalanceWithMePaise != 0L }
         val count = summary.peopleSummaries.size
         return FinancialSnapshot(
@@ -43,7 +71,7 @@ object FinancialCalculator {
         )
     }
 
-    private fun isRepayment(transaction: LedgerTransaction): Boolean =
+    fun isRepayment(transaction: LedgerTransaction): Boolean =
         transaction.transactionType in setOf(
             TransactionType.PARTIAL_REPAYMENT,
             TransactionType.FULL_REPAYMENT,
@@ -62,7 +90,7 @@ object FinancialCalculator {
             if (tx.fromPersonId != selfId && tx.toPersonId != selfId) return@forEach
             val date = Instant.ofEpochMilli(tx.dateMillis).atZone(zoneId)
             val amounts = buckets.getOrPut(date.year to date.monthValue) { mutableListOf(0L, 0L, 0L) }
-            if (tx.fromPersonId == selfId) amounts[0] += tx.amountPaise
+            if (tx.paidBy(selfId)) amounts[0] += tx.amountPaise
             else {
                 amounts[1] += tx.amountPaise
                 if (tx.transactionType in setOf(TransactionType.PARTIAL_REPAYMENT, TransactionType.FULL_REPAYMENT, TransactionType.SETTLEMENT) || tx.category.equals("Returned Money", true)) {
@@ -86,12 +114,12 @@ object FinancialCalculator {
             val id = tx.accountId ?: return@forEach
             val effect = effects[id] ?: return@forEach
             when {
-                tx.fromPersonId == selfPersonId -> {
+                tx.paidBy(selfPersonId) -> {
                     effect.balance -= tx.amountPaise
                     effect.outgoing += tx.amountPaise
                     effect.count++
                 }
-                tx.toPersonId == selfPersonId -> {
+                tx.receivedBy(selfPersonId) -> {
                     effect.balance += tx.amountPaise
                     effect.incoming += tx.amountPaise
                     effect.count++
