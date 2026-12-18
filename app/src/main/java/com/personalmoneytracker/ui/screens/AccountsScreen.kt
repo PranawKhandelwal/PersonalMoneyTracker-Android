@@ -1,5 +1,6 @@
 package com.personalmoneytracker.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -69,6 +70,9 @@ private val accountTypes = listOf("Cash", "Bank", "UPI", "Savings", "Wallet", "O
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountsScreen(
+    transactions: List<com.personalmoneytracker.domain.model.LedgerTransaction>,
+    transfers: List<com.personalmoneytracker.domain.model.AccountTransfer>,
+    self: Long,
     balances: List<AccountBalance>,
     accounts: List<Account>,
     currency: CurrencyOption,
@@ -77,6 +81,32 @@ fun AccountsScreen(
     modifier: Modifier = Modifier
 ) {
     val finance = LocalFinanceColors.current
+    var selected by remember { mutableStateOf<Long?>(null) }
+    balances.firstOrNull { it.account.id == selected }?.let { balance ->
+        val id = balance.account.id
+        val history = remember(id, transactions, transfers, accounts, self) {
+            com.personalmoneytracker.domain.settlement.accountHistory(id, self, transactions, transfers, accounts)
+        }
+        ModalBottomSheet(onDismissRequest = { selected = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            LazyColumn(contentPadding = PaddingValues(20.dp, 8.dp, 20.dp, 60.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                item {
+                    Text(balance.account.name, style = MaterialTheme.typography.headlineMedium)
+                    Text(MoneyUtils.formatAmount(balance.currentBalancePaise,currency),style = MaterialTheme.typography.headlineLarge)
+                }
+                items(history) { movement ->
+                    Row(Modifier.fillMaxWidth()) {
+                        Column(Modifier.weight(1f)) {
+                            Text(movement.label, style = MaterialTheme.typography.titleMedium)
+                            Text(com.personalmoneytracker.domain.util.DateUtils.formatDate(movement.date),style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text(MoneyUtils.formatAmount(movement.amount,currency,true),
+                            color = if (movement.amount < 0) finance.oweText else finance.receiveText)
+                    }
+                }
+                item { Text("Opening balance  " + MoneyUtils.formatAmount(balance.account.openingBalancePaise,currency)) }
+            }
+        }
+    }
     var showAdd by remember { mutableStateOf(false) }
     var showTransfer by remember { mutableStateOf(false) }
 
@@ -288,7 +318,7 @@ fun AccountsScreen(
                 )
             }
             items(balances, key = { it.account.id }) { balance ->
-                LedgerCard {
+                LedgerCard(modifier = Modifier.clickable { selected = balance.account.id }) {
                     Column(
                         Modifier
                             .fillMaxWidth()

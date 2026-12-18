@@ -1,5 +1,7 @@
 package com.personalmoneytracker.data.repository
 
+import com.personalmoneytracker.data.local.EntryDetails
+import kotlinx.coroutines.flow.combine
 import androidx.room.withTransaction
 import com.personalmoneytracker.data.backup.BackupManager
 import com.personalmoneytracker.data.backup.BackupSettlementEventRecord
@@ -57,8 +59,12 @@ class LedgerRepository(
         list.map { it.toDomain() }
     }
 
-    val transactionsFlow: Flow<List<LedgerTransaction>> = transactionDao.observeAll().map { list ->
-        list.map { it.toDomain() }
+    val transactionsFlow: Flow<List<LedgerTransaction>> = combine(transactionDao.observeAll(), database.details().labels()) { list, metadata ->
+        val labels = metadata.associateBy { it.entryId }
+        list.map { row ->
+            val label = labels[row.id]
+            row.toDomain().copy(title = label?.title, hasReceipt = label?.attached == true)
+        }
     }
 
     val accountsFlow: Flow<List<Account>> = accountDao.observeAll().map { rows -> rows.map { it.toDomain() } }
@@ -204,12 +210,13 @@ class LedgerRepository(
         notes: String? = null,
         paymentMethod: String? = null,
         reference: String? = null,
-        accountId: Long? = null
+        accountId: Long? = null,
+        tags: List<String>, dueAt: Long?, title: String?
     ): Long {
-        require(fromPersonId != toPersonId) { "Sender and receiver must be different people" }
+        require(fromPersonId != toPersonId || (transactionType.personal && personDao.getSelf()?.id == fromPersonId)) { "Sender and receiver must be different people" }
         require(amountPaise > 0L) { "Amount must be positive" }
-        return transactionDao.insert(
-            TransactionEntity(
+        return database.withTransaction {
+            val id = transactionDao.insert(TransactionEntity(
                 fromPersonId = fromPersonId,
                 toPersonId = toPersonId,
                 amountPaise = amountPaise,
@@ -221,9 +228,12 @@ class LedgerRepository(
                 notes = notes?.trim()?.takeIf { it.isNotEmpty() },
                 paymentMethod = paymentMethod?.trim()?.takeIf { it.isNotEmpty() },
                 reference = reference?.trim()?.takeIf { it.isNotEmpty() },
+                tags = tags.joinToString("|"), reminderMillis = dueAt,
                 accountId = accountId
-            )
-        )
+            ))
+            if (title != null) database.details().save(EntryDetails(id, title, null))
+            id
+        }
     }
 
     suspend fun updateTransaction(
@@ -238,13 +248,16 @@ class LedgerRepository(
         notes: String? = existing.notes,
         paymentMethod: String? = existing.paymentMethod,
         reference: String? = existing.reference,
-        accountId: Long? = existing.accountId
+        accountId: Long? = existing.accountId,
+        tags: List<String>, dueAt: Long?, title: String?
     ) {
-        require(fromPersonId != toPersonId) { "Sender and receiver must be different people" }
+        require(fromPersonId != toPersonId || (transactionType.personal && personDao.getSelf()?.id == fromPersonId)) { "Sender and receiver must be different people" }
         require(amountPaise > 0L) { "Amount must be positive" }
         database.withTransaction {
             val current = transactionDao.getById(existing.id) ?: return@withTransaction
             val now = System.currentTimeMillis()
+            val old = database.details().find(current.id)
+            if (old?.title != title) database.details().save(EntryDetails(current.id, title, old?.receipt))
             val updated = current.copy(
                 fromPersonId = fromPersonId,
                 toPersonId = toPersonId,
@@ -256,6 +269,7 @@ class LedgerRepository(
                 notes = notes?.trim()?.takeIf { it.isNotEmpty() },
                 paymentMethod = paymentMethod?.trim()?.takeIf { it.isNotEmpty() },
                 reference = reference?.trim()?.takeIf { it.isNotEmpty() },
+                tags = tags.joinToString("|"), reminderMillis = dueAt,
                 accountId = accountId,
                 updatedAt = now
             )
@@ -273,6 +287,7 @@ class LedgerRepository(
     suspend fun deleteTransaction(tx: LedgerTransaction) {
         database.withTransaction {
             val current = transactionDao.getById(tx.id) ?: return@withTransaction
+            if (current.voidedAt != null) return@withTransaction
             val now = System.currentTimeMillis()
             transactionDao.insertRevision(TransactionRevisionEntity(
                 transactionId = tx.id,
@@ -323,6 +338,12 @@ class LedgerRepository(
     suspend fun restoreTransaction(tx: LedgerTransaction) {
         database.withTransaction {
             val current = transactionDao.getById(tx.id) ?: return@withTransaction
+            if (current.voidedAt == null) return@withTransaction
+            if (current.settlementBatchId != null) {
+                require(settlementDao.getBatches().any { it.id == current.settlementBatchId && it.reversedAt == null }) {
+                    "A reversed settlement cannot be restored one payment at a time"
+                }
+            }
             val now = System.currentTimeMillis()
             transactionDao.insertRevision(TransactionRevisionEntity(
                 transactionId = tx.id,
@@ -415,10 +436,11 @@ class LedgerRepository(
         frequency: RecurringFrequency,
         intervalCount: Int,
         startAt: Long,
-        endAt: Long?
+        endAt: Long?,
+        kind: TransactionType
     ): Long {
         require(label.isNotBlank()) { "Schedule name cannot be empty" }
-        require(fromPersonId != toPersonId) { "Choose two different people" }
+        require(fromPersonId != toPersonId || (kind.personal && personDao.getSelf()?.id == fromPersonId)) { "Choose two different people" }
         require(amountPaise > 0L) { "Amount must be positive" }
         require(intervalCount > 0) { "Interval must be at least one" }
         require(endAt == null || endAt >= startAt) { "End date must be after the start date" }
@@ -429,6 +451,7 @@ class LedgerRepository(
             amountPaise = amountPaise,
             description = description?.trim()?.takeIf { it.isNotEmpty() },
             category = category?.trim()?.takeIf { it.isNotEmpty() },
+            transactionType = kind.name,
             frequency = frequency.name,
             intervalCount = if (frequency == RecurringFrequency.CUSTOM) intervalCount else 1,
             startAt = startAt,
@@ -437,9 +460,9 @@ class LedgerRepository(
         ))
     }
 
-    suspend fun recordRecurringTemplate(templateId: Long): Boolean = database.withTransaction {
+    suspend fun recordRecurringTemplate(templateId: Long, expectedDue: Long): Boolean = database.withTransaction {
         val template = recurringTemplateDao.getById(templateId) ?: return@withTransaction false
-        if (!template.isActive || template.nextDueAt > System.currentTimeMillis()) return@withTransaction false
+        if (template.nextDueAt != expectedDue || !template.isActive || template.nextDueAt > System.currentTimeMillis()) return@withTransaction false
         if (template.endAt != null && template.nextDueAt > template.endAt) return@withTransaction false
         transactionDao.insert(TransactionEntity(
             fromPersonId = template.fromPersonId,
@@ -449,7 +472,7 @@ class LedgerRepository(
             category = template.category,
             dateMillis = template.nextDueAt,
             createdAt = System.currentTimeMillis(),
-            transactionType = TransactionType.TRANSFER.name,
+            transactionType = template.transactionType,
             paymentMethod = template.paymentMethod,
             accountId = template.accountId
         ))
@@ -458,8 +481,8 @@ class LedgerRepository(
         val next = when (RecurringFrequency.fromKey(template.frequency)) {
             RecurringFrequency.DAILY -> due.plusDays(1)
             RecurringFrequency.WEEKLY -> due.plusWeeks(1)
-            RecurringFrequency.MONTHLY -> due.plusMonths(1)
-            RecurringFrequency.YEARLY -> due.plusYears(1)
+            RecurringFrequency.MONTHLY -> due.plusMonths(1).let { it.withDayOfMonth(minOf(it.toLocalDate().lengthOfMonth(), Instant.ofEpochMilli(template.startAt).atZone(zone).dayOfMonth)) }
+            RecurringFrequency.YEARLY -> due.plusYears(1).let { it.withDayOfMonth(minOf(it.toLocalDate().lengthOfMonth(), Instant.ofEpochMilli(template.startAt).atZone(zone).dayOfMonth)) }
             RecurringFrequency.CUSTOM -> due.plusDays(template.intervalCount.toLong())
         }.toInstant().toEpochMilli()
         recurringTemplateDao.update(template.copy(
@@ -475,7 +498,7 @@ class LedgerRepository(
 
     suspend fun deleteRecurringTemplate(templateId: Long) = recurringTemplateDao.deleteById(templateId)
 
-    suspend fun exportJson(): String {
+    suspend fun exportJson(): String = database.withTransaction {
         ensureSelfPersonExists()
         val people = personDao.getAll().map { it.toDomain() }
         val transactions = transactionDao.getAll().map { it.toDomain() }
@@ -485,13 +508,14 @@ class LedgerRepository(
         val events = settlementDao.getEvents().map { BackupSettlementEventRecord(it.id, it.batchId, it.eventType, it.happenedAt, it.details) }
         val recurring = recurringTemplateDao.getAll().map { it.toDomain() }
         val revisions = transactionDao.getAllRevisions().map { BackupTransactionRevisionRecord(it.id, it.transactionId, it.action, it.changedAt, it.beforeJson, it.afterJson) }
-        return BackupManager.exportToJson(people, transactions, settings.value, accounts = accounts, accountTransfers = transfers, settlementBatches = batches, settlementEvents = events, recurringTemplates = recurring, transactionRevisions = revisions)
+        BackupManager.exportToJson(details = database.details().all(), people = people, transactions = transactions, settings = settings.value, accounts = accounts, accountTransfers = transfers, settlementBatches = batches, settlementEvents = events, recurringTemplates = recurring, transactionRevisions = revisions, plans = database.plans().all())
     }
 
     suspend fun exportCsv(): String {
         ensureSelfPersonExists()
         val people = personDao.getAll().map { it.toDomain() }
-        val transactions = transactionDao.getAll().map { it.toDomain() }
+        val labels = database.details().titles().associateBy { it.entryId }
+        val transactions = transactionDao.getAll().map { it.toDomain().copy(title = labels[it.id]?.title) }
         val accounts = accountDao.getAll().map { it.toDomain() }
         return BackupManager.exportTransactionsToCsv(people, transactions, settings.value.currency, accounts)
     }
@@ -510,6 +534,7 @@ class LedgerRepository(
             if (mode == ImportMode.REPLACE_ALL) {
                 transactionDao.deleteAll()
                 transactionDao.deleteAllRevisions()
+                database.plans().clear()
                 recurringTemplateDao.deleteAll()
                 accountTransferDao.deleteAll()
                 accountDao.deleteAll()
@@ -586,7 +611,7 @@ class LedgerRepository(
             val mappedTransactionPairs = parsed.transactions.mapNotNull { tx ->
                 val from = personIdMap[tx.fromPersonId] ?: return@mapNotNull null
                 val to = personIdMap[tx.toPersonId] ?: return@mapNotNull null
-                if (from == to) return@mapNotNull null
+                require(from != to || (TransactionType.fromKey(tx.transactionType).personal && from == self?.id)) { "Import would combine two parties" }
                 tx.id to TransactionEntity(
                     id = if (mode == ImportMode.REPLACE_ALL) tx.id else 0L,
                     fromPersonId = from,
@@ -610,14 +635,15 @@ class LedgerRepository(
             }
             val mappedTransactions = mappedTransactionPairs.map { it.second }
 
+            database.plans().merge(parsed.plans)
             val existingRecurring = recurringTemplateDao.getAll()
-                .map { "${it.label.lowercase()}:${it.fromPersonId}:${it.toPersonId}:${it.amountPaise}:${it.frequency}:${it.startAt}" }
+                .map { "${it.label.lowercase()}:${it.fromPersonId}:${it.toPersonId}:${it.amountPaise}:${it.frequency}:${it.transactionType}:${it.startAt}" }
                 .toMutableSet()
             parsed.recurringTemplates.forEach { template ->
                 val fromId = personIdMap[template.fromPersonId] ?: return@forEach
                 val toId = personIdMap[template.toPersonId] ?: return@forEach
-                if (fromId == toId) return@forEach
-                val key = "${template.label.lowercase()}:$fromId:$toId:${template.amountPaise}:${template.frequency}:${template.startAt}"
+                require(fromId != toId || (TransactionType.fromKey(template.transactionType).personal && fromId == self?.id)) { "Schedule parties would be merged" }
+                val key = "${template.label.lowercase()}:$fromId:$toId:${template.amountPaise}:${template.frequency}:${template.transactionType}:${template.startAt}"
                 if (mode == ImportMode.REPLACE_ALL || existingRecurring.add(key)) {
                     recurringTemplateDao.insert(RecurringTemplateEntity(
                         label = template.label,
@@ -627,6 +653,7 @@ class LedgerRepository(
                         description = template.description,
                         category = template.category,
                         paymentMethod = template.paymentMethod,
+                        transactionType = template.transactionType,
                         frequency = template.frequency,
                         intervalCount = template.intervalCount,
                         startAt = template.startAt,
@@ -643,6 +670,11 @@ class LedgerRepository(
             if (mode == ImportMode.REPLACE_ALL) {
                 if (mappedTransactions.isNotEmpty()) transactionDao.insertAll(mappedTransactions)
                 val transactionIdMap = mappedTransactionPairs.associate { it.first to it.second.id }
+                parsed.details.forEach { detail ->
+                    val localId = requireNotNull(transactionIdMap[detail.entryId])
+                    val prior = database.details().find(localId)
+                    database.details().save(EntryDetails(localId, prior?.title ?: detail.title, prior?.receipt ?: detail.receipt))
+                }
                 importTransactionRevisions(
                     parsed.transactionRevisions,
                     transactionIdMap,
@@ -668,6 +700,7 @@ class LedgerRepository(
                 }
                 preferences.setSelfName(parsed.settings.selfName)
                 preferences.setCurrency(parsed.settings.currency)
+                preferences.setDisplay(parsed.settings.display)
                 preferences.setThemeMode(parsed.settings.themeMode)
                 preferences.setGlassIntensity(parsed.settings.glassIntensity)
                 preferences.setReducedTransparency(parsed.settings.reducedTransparency)
@@ -682,7 +715,7 @@ class LedgerRepository(
                 preferences.setShowDashboardRecent(parsed.settings.showDashboardRecent)
             } else {
                 val peopleById = personDao.getAll().associateBy { it.id }
-                val localTransactionIdByKey = HashMap<BackupManager.TransactionDedupKey, Long>()
+                val localTransactionIdByKey = HashMap<BackupManager.TransactionDedupKey, ArrayDeque<Long>>()
                 fun transactionKey(tx: TransactionEntity): BackupManager.TransactionDedupKey? {
                     val fromPerson = peopleById[tx.fromPersonId] ?: return null
                     val toPerson = peopleById[tx.toPersonId] ?: return null
@@ -690,28 +723,28 @@ class LedgerRepository(
                         fromKey = if (fromPerson.isSelf) "__SELF__" else fromPerson.name.trim().lowercase(),
                         toKey = if (toPerson.isSelf) "__SELF__" else toPerson.name.trim().lowercase(),
                         amountPaise = tx.amountPaise,
-                        dateDay = DateUtils.formatFileDate(tx.dateMillis),
+                        dateMillis = tx.dateMillis, createdAt = tx.createdAt, kind = tx.transactionType,
                         description = tx.description.orEmpty().trim().lowercase()
                     )
                 }
                 transactionDao.getAll().forEach { tx ->
                     transactionKey(tx)?.let { key ->
-                        if (key !in localTransactionIdByKey) localTransactionIdByKey[key] = tx.id
+                        localTransactionIdByKey.getOrPut(key) { ArrayDeque() }.addLast(tx.id)
                     }
                 }
                 val transactionIdMap = HashMap<Long, Long>()
-                val pendingByKey = LinkedHashMap<BackupManager.TransactionDedupKey, MutableList<Pair<Long, TransactionEntity>>>()
+                val pending = mutableListOf<Pair<Long, TransactionEntity>>()
                 mappedTransactionPairs.forEach { pair ->
-                    val key = transactionKey(pair.second) ?: return@forEach
-                    val localId = localTransactionIdByKey[key]
-                    if (localId != null) transactionIdMap[pair.first] = localId
-                    else pendingByKey.getOrPut(key) { mutableListOf() }.add(pair)
+                    val key = requireNotNull(transactionKey(pair.second))
+                    val existingId = localTransactionIdByKey[key]?.removeFirstOrNull()
+                    if (existingId != null) transactionIdMap[pair.first] = existingId else pending.add(pair)
                 }
-                val pendingTransactions = pendingByKey.values.map { it.first().second }
-                val insertedIds = if (pendingTransactions.isEmpty()) emptyList() else transactionDao.insertAll(pendingTransactions)
-                pendingByKey.entries.zip(insertedIds).forEach { (entry, localId) ->
-                    localTransactionIdByKey[entry.key] = localId
-                    entry.value.forEach { pair -> transactionIdMap[pair.first] = localId }
+                val inserted = transactionDao.insertAll(pending.map { it.second })
+                pending.zip(inserted).forEach { (pair, id) -> transactionIdMap[pair.first] = id }
+                parsed.details.forEach { detail ->
+                    val localId = requireNotNull(transactionIdMap[detail.entryId])
+                    val prior = database.details().find(localId)
+                    database.details().save(EntryDetails(localId, prior?.title ?: detail.title, prior?.receipt ?: detail.receipt))
                 }
                 importTransactionRevisions(
                     parsed.transactionRevisions,
@@ -795,6 +828,7 @@ class LedgerRepository(
         database.withTransaction {
             transactionDao.deleteAll()
             transactionDao.deleteAllRevisions()
+            database.plans().clear()
             recurringTemplateDao.deleteAll()
             accountTransferDao.deleteAll()
             accountDao.deleteAll()
@@ -826,7 +860,7 @@ private fun TransactionEntity.toAuditJson(): JSONObject = JSONObject().apply {
     put("settlementBatchId", settlementBatchId)
 }
 
-private fun RecurringTemplateEntity.toDomain() = RecurringTransactionTemplate(
+internal fun RecurringTemplateEntity.toDomain() = RecurringTransactionTemplate(
     id = id,
     label = label,
     fromPersonId = fromPersonId,
@@ -835,6 +869,7 @@ private fun RecurringTemplateEntity.toDomain() = RecurringTransactionTemplate(
     description = description,
     category = category,
     paymentMethod = paymentMethod,
+    transactionType = TransactionType.fromKey(transactionType),
     frequency = RecurringFrequency.fromKey(frequency),
     intervalCount = intervalCount,
     startAt = startAt,

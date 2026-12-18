@@ -1,5 +1,7 @@
 package com.personalmoneytracker.data.backup
 
+import com.personalmoneytracker.data.local.EntryDetails
+import com.personalmoneytracker.data.local.Plan
 import com.personalmoneytracker.data.preferences.UserSettings
 import com.personalmoneytracker.data.preferences.GlassIntensity
 import com.personalmoneytracker.domain.model.Account
@@ -109,7 +111,8 @@ data class BackupRecurringTemplateRecord(
     val reminderMillis: Long?,
     val accountId: Long?,
     val isActive: Boolean,
-    val createdAt: Long
+    val createdAt: Long,
+    val transactionType: String = "TRANSFER"
 )
 
 data class BackupTransactionRevisionRecord(
@@ -132,6 +135,8 @@ data class ParsedBackup(
     val settlementBatches: List<BackupSettlementBatchRecord> = emptyList(),
     val settlementEvents: List<BackupSettlementEventRecord> = emptyList(),
     val recurringTemplates: List<BackupRecurringTemplateRecord> = emptyList(),
+    val details: List<EntryDetails> = emptyList(),
+    val plans: List<Plan> = emptyList(),
     val transactionRevisions: List<BackupTransactionRevisionRecord> = emptyList()
 )
 
@@ -149,7 +154,7 @@ enum class ImportMode {
 }
 
 object BackupManager {
-    private const val CURRENT_SCHEMA_VERSION = 2
+    private const val CURRENT_SCHEMA_VERSION = 4
 
     fun exportToJson(
         people: List<Person>,
@@ -161,15 +166,27 @@ object BackupManager {
         settlementBatches: List<SettlementBatch> = emptyList(),
         settlementEvents: List<BackupSettlementEventRecord> = emptyList(),
         recurringTemplates: List<RecurringTransactionTemplate> = emptyList(),
+        details: List<EntryDetails> = emptyList(),
+        plans: List<Plan> = emptyList(),
         transactionRevisions: List<BackupTransactionRevisionRecord> = emptyList()
     ): String {
         val root = JSONObject()
         root.put("app", "PersonalMoneyTracker")
         root.put("schemaVersion", CURRENT_SCHEMA_VERSION)
+        root.put("details", JSONArray().apply {
+            details.forEach { d -> put(JSONObject().put("entryId", d.entryId)
+                .put("title", d.title ?: JSONObject.NULL).put("receipt", d.receipt ?: JSONObject.NULL)) }
+        })
+        root.put("plans", JSONArray().apply {
+            plans.forEach { p -> put(JSONObject().put("id", p.id).put("name", p.name)
+                .put("goal", p.goal).put("category", p.category).put("target", p.target)
+                .put("saved", p.saved).put("startDay", p.startDay).put("endDay", p.endDay)) }
+        })
         root.put("exportedAt", exportedAtMillis)
         root.put("exportedDate", DateUtils.formatFileDate(exportedAtMillis))
 
         val settingsJson = JSONObject().apply {
+            put("display", settings.display.encode())
             put("selfName", settings.selfName)
             put("currencyCode", settings.currency.code)
             put("themeMode", settings.themeMode.name)
@@ -270,6 +287,7 @@ object BackupManager {
                 put("fromPersonId", template.fromPersonId); put("toPersonId", template.toPersonId)
                 put("amountPaise", template.amountPaise); put("description", template.description ?: JSONObject.NULL)
                 put("category", template.category ?: JSONObject.NULL); put("paymentMethod", template.paymentMethod ?: JSONObject.NULL)
+                put("transactionType", template.transactionType.name)
                 put("frequency", template.frequency.name); put("intervalCount", template.intervalCount)
                 put("startAt", template.startAt); put("endAt", template.endAt ?: JSONObject.NULL)
                 put("nextDueAt", template.nextDueAt); put("reminderMillis", template.reminderMillis ?: JSONObject.NULL)
@@ -296,15 +314,15 @@ object BackupManager {
         val personMap = people.associateBy { it.id }
         val accountMap = accounts.associateBy { it.id }
         val sb = StringBuilder()
-        sb.appendLine("Date,Time,Type,From,To,Amount,Currency,Account,Category,Description,Notes,Payment Method,Reference,Status")
+        sb.appendLine("Date,Time,Type,From,To,Amount,Currency,Account,Category,Title,Description,Notes,Payment Method,Reference,Status")
 
         val sorted = transactions.sortedWith(
             compareByDescending<LedgerTransaction> { it.dateMillis }.thenByDescending { it.createdAt }
         )
 
         for (tx in sorted) {
-            val fromName = personMap[tx.fromPersonId]?.name ?: "Unknown"
-            val toName = personMap[tx.toPersonId]?.name ?: "Unknown"
+            val fromName = if (tx.standalone && tx.receivedBy(tx.toPersonId)) tx.externalLabel else personMap[tx.fromPersonId]?.name ?: "Unknown"
+            val toName = if (tx.standalone && tx.paidBy(tx.fromPersonId)) tx.externalLabel else personMap[tx.toPersonId]?.name ?: "Unknown"
             val dateStr = DateUtils.formatFileDate(tx.dateMillis)
             val amountStr = MoneyUtils.paiseToPlainString(tx.amountPaise)
             val categoryStr = tx.category.orEmpty()
@@ -319,6 +337,7 @@ object BackupManager {
             sb.append(csvEscape(currency.code)).append(',')
             sb.append(csvEscape(tx.accountId?.let { accountMap[it]?.name }.orEmpty())).append(',')
             sb.append(csvEscape(categoryStr)).append(',')
+            sb.append(csvEscape(tx.title.orEmpty())).append(',')
             sb.append(csvEscape(descStr)).append(',')
             sb.append(csvEscape(tx.notes.orEmpty())).append(',')
             sb.append(csvEscape(tx.paymentMethod.orEmpty())).append(',')
@@ -350,6 +369,7 @@ object BackupManager {
             val settingsObj = root.optJSONObject("settings")
             val routeArray = settingsObj?.optJSONArray("bottomNavigationRoutes")
             val settings = UserSettings(
+                display = com.personalmoneytracker.data.preferences.DisplayOptions.decode(settingsObj?.optNullableString("display")),
                 selfName = settingsObj?.optString("selfName")?.takeIf { it.isNotBlank() } ?: "Me",
                 currency = CurrencyOption.fromCode(settingsObj?.optString("currencyCode")),
                 themeMode = ThemeMode.fromName(settingsObj?.optString("themeMode")),
@@ -442,7 +462,8 @@ object BackupManager {
                 if (fromId !in seenIds || toId !in seenIds) {
                     return Result.failure(IllegalArgumentException("Transaction at index $i references an unknown person."))
                 }
-                if (fromId == toId) {
+                if (fromId == toId && !(com.personalmoneytracker.domain.model.TransactionType.fromKey(obj.optString("transactionType")).personal &&
+                    people.singleOrNull { it.isSelf }?.id == fromId)) {
                     return Result.failure(IllegalArgumentException("Transaction at index $i has same sender and receiver."))
                 }
                 if (amountPaise <= 0L) {
@@ -512,6 +533,14 @@ object BackupManager {
                 settlementEvents.add(BackupSettlementEventRecord(id, batchId, type, obj.optLong("happenedAt", 0L), obj.optString("details", "")))
             }
 
+            val planArray = if (schemaVersion >= 3) root.getJSONArray("plans") else JSONArray()
+            val plans = List(planArray.length()) { i ->
+                val p = planArray.getJSONObject(i)
+                Plan(p.getString("id"), p.getString("name"), p.getBoolean("goal"), p.getString("category"),
+                    p.get("target").toString().toLong(), p.get("saved").toString().toLong(),
+                    p.getLong("startDay"), p.getLong("endDay"))
+            }
+            require(plans.distinctBy { it.id }.size == plans.size)
             val recurringTemplates = mutableListOf<BackupRecurringTemplateRecord>()
             val recurringIds = HashSet<Long>()
             val recurringArray = root.optJSONArray("recurringTemplates") ?: JSONArray()
@@ -522,13 +551,15 @@ object BackupManager {
                 val fromId = obj.optLong("fromPersonId", -1L)
                 val toId = obj.optLong("toPersonId", -1L)
                 val amount = obj.optLong("amountPaise", -1L)
+                val scheduleType = obj.optString("transactionType", "TRANSFER")
+                require(com.personalmoneytracker.domain.model.TransactionType.entries.any { it.name == scheduleType })
                 val frequency = obj.optString("frequency", "MONTHLY")
                 val startAt = obj.optLong("startAt", -1L)
                 val endAt = obj.optNullableLong("endAt")
                 val nextDue = obj.optLong("nextDueAt", startAt)
                 val accountId = obj.optNullableLong("accountId")
                 val intervalCount = obj.optInt("intervalCount", 1)
-                if (id <= 0L || !recurringIds.add(id) || label.isEmpty() || fromId !in seenIds || toId !in seenIds || fromId == toId || amount <= 0L ||
+                if (id <= 0L || !recurringIds.add(id) || label.isEmpty() || fromId !in seenIds || toId !in seenIds || (fromId == toId && !(com.personalmoneytracker.domain.model.TransactionType.fromKey(scheduleType).personal && people.singleOrNull { it.isSelf }?.id == fromId)) || amount <= 0L ||
                     RecurringFrequency.entries.none { it.name == frequency } || intervalCount <= 0 || startAt <= 0L || nextDue <= 0L || (endAt != null && endAt < startAt) ||
                     (accountId != null && accountId !in accountIds)) {
                     return Result.failure(IllegalArgumentException("Invalid recurring schedule at index $i."))
@@ -536,7 +567,7 @@ object BackupManager {
                 recurringTemplates.add(BackupRecurringTemplateRecord(
                     id = id, label = label, fromPersonId = fromId, toPersonId = toId, amountPaise = amount,
                     description = obj.optNullableString("description"), category = obj.optNullableString("category"),
-                    paymentMethod = obj.optNullableString("paymentMethod"), frequency = frequency, intervalCount = intervalCount,
+                    paymentMethod = obj.optNullableString("paymentMethod"), frequency = frequency, transactionType = scheduleType, intervalCount = intervalCount,
                     startAt = startAt, endAt = endAt, nextDueAt = nextDue,
                     reminderMillis = obj.optNullableLong("reminderMillis"), accountId = accountId,
                     isActive = obj.optBoolean("isActive", true), createdAt = obj.optLong("createdAt", startAt)
@@ -565,8 +596,25 @@ object BackupManager {
                 ))
             }
 
+            val detailRows = if (schemaVersion >= 4) root.getJSONArray("details") else JSONArray()
+            val ids = transactions.map { it.id }.toSet()
+            val seenDetails = hashSetOf<Long>()
+            val details = List(detailRows.length()) { i ->
+                val item = detailRows.getJSONObject(i)
+                val id = item.getLong("entryId")
+                require(id in ids && seenDetails.add(id)) { "Invalid receipt link" }
+                val receipt = item.optNullableString("receipt")
+                if (receipt != null) {
+                    require(receipt.length <= 700000)
+                    val bytes = java.util.Base64.getDecoder().decode(receipt)
+                    require(bytes.size >= 4 && bytes[0] == (-1).toByte() && bytes[1] == (-40).toByte() &&
+                        bytes[bytes.lastIndex-1] == (-1).toByte() && bytes.last() == (-39).toByte()) { "Invalid JPEG receipt" }
+                }
+                EntryDetails(id, item.optNullableString("title"), receipt)
+            }
             Result.success(
                 ParsedBackup(
+                    details = details,
                     schemaVersion = schemaVersion,
                     exportedAtMillis = exportedAt,
                     settings = settings,
@@ -576,6 +624,7 @@ object BackupManager {
                     accountTransfers = accountTransfers,
                     settlementBatches = batches,
                     settlementEvents = settlementEvents,
+                    plans = plans,
                     recurringTemplates = recurringTemplates,
                     transactionRevisions = revisions
                 )
@@ -613,10 +662,10 @@ object BackupManager {
                 fromKey = fromKey,
                 toKey = toKey,
                 amountPaise = tx.amountPaise,
-                dateDay = DateUtils.formatFileDate(tx.dateMillis),
+                dateMillis = tx.dateMillis, createdAt = tx.createdAt, kind = tx.transactionType.name,
                 description = tx.description.orEmpty().trim().lowercase()
             )
-        }.toSet()
+        }.groupingBy { it }.eachCount().toMutableMap()
 
         var duplicateCount = 0
         for (tx in parsedBackup.transactions) {
@@ -630,10 +679,11 @@ object BackupManager {
                 fromKey = fromKey,
                 toKey = toKey,
                 amountPaise = tx.amountPaise,
-                dateDay = DateUtils.formatFileDate(tx.dateMillis),
+                dateMillis = tx.dateMillis, createdAt = tx.createdAt, kind = tx.transactionType,
                 description = tx.description.orEmpty().trim().lowercase()
             )
-            if (key in existingTxKeys) {
+            if (existingTxKeys.getOrDefault(key, 0) > 0) {
+                existingTxKeys[key] = existingTxKeys.getValue(key) - 1
                 duplicateCount++
             }
         }
@@ -669,7 +719,9 @@ object BackupManager {
         val fromKey: String,
         val toKey: String,
         val amountPaise: Long,
-        val dateDay: String,
+        val dateMillis: Long,
+        val createdAt: Long,
+        val kind: String,
         val description: String
     )
 }

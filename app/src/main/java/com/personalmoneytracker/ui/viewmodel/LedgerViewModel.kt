@@ -1,5 +1,10 @@
 package com.personalmoneytracker.ui.viewmodel
 
+import com.personalmoneytracker.domain.util.SearchEntry
+import com.personalmoneytracker.domain.util.SearchResults
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import android.app.Application
 import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
@@ -57,9 +62,6 @@ data class LedgerUiState(
     val allPeople: List<Person> = emptyList(),
     val otherPeople: List<Person> = emptyList(),
     val allTransactions: List<LedgerTransaction> = emptyList(),
-    val filteredTransactions: List<TransactionWithNames> = emptyList(),
-    val filter: TransactionFilter = TransactionFilter(),
-    val peopleSearchQuery: String = "",
     val dashboardSummary: DashboardSummary? = null,
     val settlementSummary: SettlementSummary = SettlementSummary(emptyList(), emptyList(), 0L, 0, 0L),
     val financialSnapshot: FinancialSnapshot? = null,
@@ -75,6 +77,15 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
 
     private val database = AppDatabase.getInstance(application)
     private val preferences = AppPreferences(application)
+    val plans = database.plans().observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    fun changePlan(plan: com.personalmoneytracker.data.local.Plan, remove: Boolean) {
+        viewModelScope.launch {
+            try {
+                if (remove) database.plans().remove(plan) else database.plans().save(plan)
+            } catch (e: Exception) { emitMessage("Could not update plan") }
+        }
+    }
+
     private val repository = LedgerRepository(database, preferences)
 
     private val _filter = MutableStateFlow(TransactionFilter())
@@ -90,101 +101,52 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    val uiState: StateFlow<LedgerUiState> = combine(
-        repository.settings,
-        repository.peopleFlow,
-        repository.transactionsFlow,
-        _filter,
-        _peopleSearch,
-        _importPreview,
-        repository.accountsFlow,
-        repository.accountTransfersFlow,
-        repository.settlementBatchesFlow,
-        repository.recurringTemplatesFlow
-    ) { values ->
-        @Suppress("UNCHECKED_CAST")
-        val settings = values[0] as UserSettings
-        @Suppress("UNCHECKED_CAST")
-        val people = values[1] as List<Person>
-        @Suppress("UNCHECKED_CAST")
-        val transactions = values[2] as List<LedgerTransaction>
-        val filter = values[3] as TransactionFilter
-        val peopleSearch = values[4] as String
-        val importPreview = values[5] as ImportPreview?
-        @Suppress("UNCHECKED_CAST")
-        val accounts = values[6] as List<Account>
-        @Suppress("UNCHECKED_CAST")
-        val accountTransfers = values[7] as List<AccountTransfer>
-        @Suppress("UNCHECKED_CAST")
-        val settlementBatches = values[8] as List<SettlementBatch>
-        @Suppress("UNCHECKED_CAST")
-        val recurringTemplates = values[9] as List<RecurringTransactionTemplate>
+    val filter = _filter.asStateFlow()
+    val peopleSearch = _peopleSearch.asStateFlow()
 
-        val selfPerson = people.firstOrNull { it.isSelf } ?: Person(
-            id = 0L,
-            name = settings.selfName,
-            phone = null,
-            notes = null,
-            isSelf = true,
-            createdAt = 0L
-        )
-        val otherPeople = people.filter { !it.isSelf }
-        val personMap = people.associateBy { it.id }
-
-        val dashboard = SettlementCalculator.buildDashboardSummary(selfPerson, people, transactions)
+    private val balances = combine(repository.peopleFlow, repository.transactionsFlow,
+        repository.accountsFlow, repository.accountTransfersFlow) { people, transactions, accounts, accountTransfers ->
+        val selfPerson = people.firstOrNull { it.isSelf } ?: return@combine LedgerUiState()
+        val otherPeople = people.filterNot { it.isSelf }
         val settlement = SettlementCalculator.calculateSettlement(people, transactions)
-        val snapshot = FinancialCalculator.snapshot(selfPerson, people, transactions)
+        val dashboard = SettlementCalculator.buildDashboardSummary(selfPerson, people, transactions, settlement)
+        val snapshot = FinancialCalculator.snapshot(selfPerson, people, transactions, dashboard)
         val accountBalances = FinancialCalculator.accountBalances(accounts, selfPerson.id, transactions, accountTransfers)
-        val filteredTx = applyTransactionFilter(transactions, personMap, selfPerson.id, filter)
-
         LedgerUiState(
             isReady = people.isNotEmpty(),
-            settings = settings,
             selfPerson = selfPerson,
             allPeople = people,
             otherPeople = otherPeople,
             allTransactions = transactions,
-            filteredTransactions = filteredTx,
-            filter = filter,
-            peopleSearchQuery = peopleSearch,
             dashboardSummary = dashboard,
             settlementSummary = settlement,
             financialSnapshot = snapshot,
             accounts = accounts,
             accountTransfers = accountTransfers,
-            accountBalances = accountBalances,
-            settlementBatches = settlementBatches,
-            recurringTemplates = recurringTemplates,
-            importPreview = importPreview
+            accountBalances = accountBalances
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = LedgerUiState()
-    )
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LedgerUiState())
 
-    fun personDetailFlow(personId: Long): StateFlow<PersonDetailSummary?> {
-        return combine(
-            repository.peopleFlow,
-            repository.transactionsFlow,
-            repository.settings
-        ) { people, transactions, settings ->
-            val selfPerson = people.firstOrNull { it.isSelf } ?: Person(
-                id = 0L,
-                name = settings.selfName,
-                phone = null,
-                notes = null,
-                isSelf = true,
-                createdAt = 0L
-            )
-            val target = people.firstOrNull { it.id == personId } ?: return@combine null
-            SettlementCalculator.buildPersonDetailSummary(selfPerson, target, people, transactions)
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = null
-        )
+    val uiState = combine(balances, repository.settings, repository.settlementBatchesFlow,
+        repository.recurringTemplatesFlow, _importPreview) { base, settings, batches, schedules, preview ->
+        base.copy(settings = settings, settlementBatches = batches, recurringTemplates = schedules, importPreview = preview)
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LedgerUiState())
+
+    private val index = combine(balances, repository.settings.map { it.display.date }.distinctUntilChanged()) { base, style ->
+        val entries = indexTransactions(base.allTransactions, base.allPeople.associateBy { it.id },
+            base.accounts.associate { it.id to it.name }, style)
+        (base.selfPerson?.id ?: 0L) to entries
     }
+    val results = combine(index, _filter) { (self, entries), criteria ->
+        SearchResults(applyTransactionFilter(entries, self, criteria))
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), SearchResults(emptyList()))
+
+    fun personDetailFlow(personId: Long) = balances.map { base ->
+        val self = base.selfPerson ?: return@map null
+        val target = base.allPeople.firstOrNull { it.id == personId } ?: return@map null
+        SettlementCalculator.buildPersonDetailSummary(self, target, base.allPeople, base.allTransactions,
+            base.settlementSummary)
+    }.flowOn(Dispatchers.Default)
 
     fun setPeopleSearchQuery(query: String) {
         _peopleSearch.value = query
@@ -279,6 +241,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         paymentMethod: String? = null,
         reference: String? = null,
         accountId: Long? = null,
+        tags: List<String>, dueAt: Long?, title: String?,
         onSuccess: () -> Unit = {}
     ) {
         val paise = MoneyUtils.parseToPaise(amountInput)
@@ -286,13 +249,13 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             emitMessageAsync("Enter a valid positive amount")
             return
         }
-        if (fromPersonId == toPersonId) {
+        if (fromPersonId == toPersonId && !transactionType.personal) {
             emitMessageAsync("From and To people must be different")
             return
         }
         viewModelScope.launch {
             try {
-                repository.addTransaction(fromPersonId, toPersonId, paise, description, category, dateMillis, transactionType, notes, paymentMethod, reference, accountId)
+                repository.addTransaction(fromPersonId, toPersonId, paise, description, category, dateMillis, transactionType, notes, paymentMethod, reference, accountId, tags, dueAt, title)
                 emitMessage("Transaction saved")
                 onSuccess()
             } catch (e: Exception) {
@@ -314,6 +277,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         paymentMethod: String? = existing.paymentMethod,
         reference: String? = existing.reference,
         accountId: Long? = existing.accountId,
+        tags: List<String>, dueAt: Long?, title: String?,
         onSuccess: () -> Unit = {}
     ) {
         val paise = MoneyUtils.parseToPaise(amountInput)
@@ -321,13 +285,13 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             emitMessageAsync("Enter a valid positive amount")
             return
         }
-        if (fromPersonId == toPersonId) {
+        if (fromPersonId == toPersonId && !transactionType.personal) {
             emitMessageAsync("From and To people must be different")
             return
         }
         viewModelScope.launch {
             try {
-                repository.updateTransaction(existing, fromPersonId, toPersonId, paise, description, category, dateMillis, transactionType, notes, paymentMethod, reference, accountId)
+                repository.updateTransaction(existing, fromPersonId, toPersonId, paise, description, category, dateMillis, transactionType, notes, paymentMethod, reference, accountId, tags, dueAt, title)
                 emitMessage("Transaction updated")
                 onSuccess()
             } catch (e: Exception) {
@@ -372,6 +336,17 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: Exception) {
                 emitMessage(e.message ?: "Could not update selected transactions")
             }
+        }
+    }
+
+    suspend fun history(id: Long) = database.transactionDao().getRevisions(id)
+
+    fun recover(tx: LedgerTransaction) {
+        viewModelScope.launch {
+            try {
+                repository.restoreTransaction(tx)
+                emitMessage("Transaction restored")
+            } catch (e: Exception) { emitMessage(e.message ?: "Could not restore transaction") }
         }
     }
 
@@ -452,7 +427,8 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         frequency: RecurringFrequency,
         intervalCount: Int,
         startAt: Long,
-        endAt: Long?
+        endAt: Long?,
+        kind: com.personalmoneytracker.domain.model.TransactionType
     ) {
         val amount = MoneyUtils.parseToPaise(amountInput) ?: run {
             emitMessageAsync("Enter a valid positive amount")
@@ -460,7 +436,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             try {
-                repository.addRecurringTemplate(label, fromPersonId, toPersonId, amount, description, category, frequency, intervalCount, startAt, endAt)
+                repository.addRecurringTemplate(label, fromPersonId, toPersonId, amount, description, category, frequency, intervalCount, startAt, endAt, kind)
                 emitMessage("Schedule saved. Nothing is recorded until you confirm it.")
             } catch (e: Exception) {
                 emitMessage(e.message ?: "Could not save schedule")
@@ -471,7 +447,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     fun recordRecurringTemplate(template: RecurringTransactionTemplate) {
         viewModelScope.launch {
             try {
-                if (repository.recordRecurringTemplate(template.id)) emitMessage("${template.label} recorded")
+                if (repository.recordRecurringTemplate(template.id, template.nextDueAt)) emitMessage("${template.label} recorded")
                 else emitMessage("This item is not due yet or is paused")
             } catch (e: Exception) {
                 emitMessage(e.message ?: "Could not record scheduled transaction")
@@ -520,6 +496,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updateDisplay(value: com.personalmoneytracker.data.preferences.DisplayOptions) = preferences.setDisplay(value)
     fun updateThemeMode(mode: ThemeMode) {
         repository.updateThemeMode(mode)
     }
@@ -603,8 +580,8 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                         canvas.drawLine(40f, y, 555f, y, line); y += 17f
                         val people = state.allPeople.associateBy { it.id }
                         activeTransactions.take(27).forEach { tx ->
-                            val from = people[tx.fromPersonId]?.name ?: "Unknown"
-                            val to = people[tx.toPersonId]?.name ?: "Unknown"
+                            val from = if (tx.standalone && tx.receivedBy(tx.toPersonId)) tx.externalLabel else people[tx.fromPersonId]?.name ?: "Unknown"
+                            val to = if (tx.standalone && tx.paidBy(tx.fromPersonId)) tx.externalLabel else people[tx.toPersonId]?.name ?: "Unknown"
                             canvas.drawText(com.personalmoneytracker.domain.util.DateUtils.formatFileDate(tx.dateMillis), 40f, y, body)
                             val label = "$from → $to · ${(tx.description ?: tx.category ?: tx.transactionType.label).take(32)}"
                             canvas.drawText(label, 125f, y, body)
@@ -634,7 +611,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             try {
                 val raw = readTextFromUri(uri)
-                val previewResult = repository.previewImport(raw)
+                val previewResult = withContext(Dispatchers.IO) { repository.previewImport(raw) }
                 previewResult.onSuccess { preview ->
                     _importPreview.value = preview
                 }.onFailure { err ->
@@ -692,27 +669,26 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun applyTransactionFilter(
-        transactions: List<LedgerTransaction>,
-        personMap: Map<Long, Person>,
-        selfId: Long,
-        filter: TransactionFilter
-    ): List<TransactionWithNames> {
-        val q = filter.query.trim().lowercase()
-
-        val mapped = transactions.mapNotNull { tx ->
+    private fun indexTransactions(
+        transactions: List<LedgerTransaction>, personMap: Map<Long, Person>,
+        accounts: Map<Long, String>, style: Int
+    ) = transactions.mapNotNull { tx ->
             if (tx.voidedAt != null) return@mapNotNull null
             val from = personMap[tx.fromPersonId] ?: return@mapNotNull null
             val to = personMap[tx.toPersonId] ?: return@mapNotNull null
-            TransactionWithNames(
+            SearchEntry(TransactionWithNames(
                 transaction = tx,
-                fromName = from.name,
-                toName = to.name,
-                fromIsSelf = from.isSelf,
-                toIsSelf = to.isSelf
-            )
-        }.filter { item ->
-            val tx = item.transaction
+                fromName = if (tx.standalone && tx.receivedBy(tx.toPersonId)) tx.externalLabel else from.name,
+                toName = if (tx.standalone && tx.paidBy(tx.fromPersonId)) tx.externalLabel else to.name,
+                fromIsSelf = from.isSelf && tx.paidBy(from.id),
+                toIsSelf = to.isSelf && tx.receivedBy(to.id)
+            ), accounts[tx.accountId], style)
+        }
+
+    private fun applyTransactionFilter(entries: List<SearchEntry>, selfId: Long, filter: TransactionFilter): List<SearchEntry> {
+        val search = com.personalmoneytracker.domain.util.LedgerSearch(filter.query)
+        val mapped = entries.filter { entry ->
+            val tx = entry.item.transaction
 
             val matchesPerson = filter.personId == null ||
                 tx.fromPersonId == filter.personId ||
@@ -720,8 +696,8 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
 
             val matchesDirection = when (filter.direction) {
                 TransactionDirectionFilter.ALL -> true
-                TransactionDirectionFilter.GIVEN_BY_ME -> tx.fromPersonId == selfId
-                TransactionDirectionFilter.RECEIVED_BY_ME -> tx.toPersonId == selfId
+                TransactionDirectionFilter.GIVEN_BY_ME -> tx.paidBy(selfId)
+                TransactionDirectionFilter.RECEIVED_BY_ME -> tx.receivedBy(selfId)
                 TransactionDirectionFilter.OTHER_PARTIES -> tx.fromPersonId != selfId && tx.toPersonId != selfId
             }
 
@@ -733,32 +709,13 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             val matchesCategory = filter.category == null || tx.category.equals(filter.category, ignoreCase = true)
             val matchesAccount = filter.accountId == null || tx.accountId == filter.accountId
 
-            val matchesQuery = if (q.isEmpty()) {
-                true
-            } else {
-                item.fromName.lowercase().contains(q) ||
-                    item.toName.lowercase().contains(q) ||
-                    tx.description.orEmpty().lowercase().contains(q) ||
-                    tx.category.orEmpty().lowercase().contains(q) ||
-                    tx.transactionType.label.lowercase().contains(q) ||
-                    tx.paymentMethod.orEmpty().lowercase().contains(q) ||
-                    tx.notes.orEmpty().lowercase().contains(q) ||
-                    tx.reference.orEmpty().lowercase().contains(q) ||
-                    MoneyUtils.paiseToPlainString(tx.amountPaise).contains(q)
-            }
-
-            matchesPerson && matchesDirection && matchesStart && matchesEnd && matchesMin && matchesMax && matchesType && matchesCategory && matchesAccount && matchesQuery
+            matchesPerson && matchesDirection && matchesStart && matchesEnd && matchesMin && matchesMax && matchesType && matchesCategory && matchesAccount && search.matches(entry)
         }
 
         return when (filter.sortOrder) {
-            SortOrder.NEWEST_FIRST -> mapped.sortedWith(
-                compareByDescending<TransactionWithNames> { it.transaction.dateMillis }
-                    .thenByDescending { it.transaction.createdAt }
-            )
-            SortOrder.OLDEST_FIRST -> mapped.sortedWith(
-                compareBy<TransactionWithNames> { it.transaction.dateMillis }
-                    .thenBy { it.transaction.createdAt }
-            )
+            // TransactionDao emits date and creation time in descending order.
+            SortOrder.NEWEST_FIRST -> mapped
+            SortOrder.OLDEST_FIRST -> mapped.asReversed()
         }
     }
 

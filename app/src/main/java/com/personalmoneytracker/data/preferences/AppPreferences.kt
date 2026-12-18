@@ -27,11 +27,12 @@ data class UserSettings(
     val hideAmountsInRecents: Boolean = false,
     val showDashboardCharts: Boolean = true,
     val showDashboardStatistics: Boolean = true,
+    val display: DisplayOptions = DisplayOptions(),
     val showDashboardRecent: Boolean = true
 )
 
 val defaultNavigationRoutes = listOf("dashboard", "people", "transactions", "accounts")
-val configurableNavigationRoutes = listOf("dashboard", "people", "transactions", "accounts", "analytics", "calendar", "reports", "recurring", "settings")
+val configurableNavigationRoutes = listOf("dashboard", "people", "transactions", "accounts", "analytics", "planning", "calendar", "reports", "recurring", "settings")
 
 class AppPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("pmt_prefs", Context.MODE_PRIVATE)
@@ -48,6 +49,7 @@ class AppPreferences(context: Context) {
             ?.split('|')?.filter { it in configurableNavigationRoutes }?.distinct()
             ?.takeIf { it.isNotEmpty() } ?: defaultNavigationRoutes
         return UserSettings(
+            display = DisplayOptions.decode(prefs.getString("display_options", null)),
             themeMode = theme,
             currency = currency,
             selfName = selfName,
@@ -63,6 +65,11 @@ class AppPreferences(context: Context) {
             showDashboardStatistics = prefs.getBoolean(KEY_DASHBOARD_STATS, true),
             showDashboardRecent = prefs.getBoolean(KEY_DASHBOARD_RECENT, true)
         )
+    }
+
+    fun setDisplay(value: DisplayOptions) {
+        prefs.edit().putString("display_options", value.encode()).apply()
+        _settings.value = _settings.value.copy(display = value)
     }
 
     fun setThemeMode(themeMode: ThemeMode) {

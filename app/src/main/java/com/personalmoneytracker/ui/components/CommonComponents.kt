@@ -1,5 +1,7 @@
 package com.personalmoneytracker.ui.components
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -454,13 +456,15 @@ fun TransactionRowCard(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = visual.directionLabel,
+                    text = tx.title ?: visual.directionLabel,
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 val subtitleParts = buildList {
+                    if (tx.title != null) add(visual.directionLabel)
+                    if (tx.hasReceipt) add("Receipt")
                     if (!tx.description.isNullOrBlank()) add(tx.description)
                     if (!tx.category.isNullOrBlank()) add(tx.category)
                     add(DateUtils.formatDate(tx.dateMillis))
@@ -506,6 +510,7 @@ fun TransactionDetailSheet(
     item: TransactionWithNames,
     currency: CurrencyOption,
     accountName: String? = null,
+    revisions: List<com.personalmoneytracker.data.local.entity.TransactionRevisionEntity> = emptyList(),
     onDismiss: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: (() -> Unit)? = null,
@@ -526,6 +531,7 @@ fun TransactionDetailSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -557,12 +563,28 @@ fun TransactionDetailSheet(
 
             LedgerCard(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), cornerRadius = 16.dp) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    tx.title?.let { DetailMetaLine("Title", it) }
+                    ReceiptPanel(tx)
                     DetailMetaLine("Description", tx.description ?: "—")
                     DetailMetaLine("Category", tx.category ?: "Uncategorized")
                     if (!accountName.isNullOrBlank()) DetailMetaLine("Account", accountName)
                     if (!tx.paymentMethod.isNullOrBlank()) DetailMetaLine("Method", tx.paymentMethod)
                     if (!tx.reference.isNullOrBlank()) DetailMetaLine("Reference", tx.reference)
                     if (!tx.notes.isNullOrBlank()) DetailMetaLine("Notes", tx.notes)
+                    if (tx.tags.isNotEmpty()) DetailMetaLine("Tags", tx.tags.joinToString())
+                    tx.reminderMillis?.let { DetailMetaLine("Due", DateUtils.formatDate(it)) }
+                    DetailMetaLine("Created", DateUtils.formatDate(tx.createdAt) + " " + DateUtils.formatTime(tx.createdAt))
+                    revisions.forEach { rev ->
+                        val previous = rev.beforeJson?.let { raw ->
+                            runCatching {
+                                val obj = org.json.JSONObject(raw)
+                                MoneyUtils.formatAmount(obj.getLong("amountPaise"), currency) + " · " + obj.optString("category", "Uncategorized")
+                            }.getOrNull()
+                        }
+                        DetailMetaLine(rev.action.lowercase().replace('_',' '),
+                            DateUtils.formatDate(rev.changedAt) + " " + DateUtils.formatTime(rev.changedAt) +
+                                (previous?.let { " · Previously " + it } ?: ""))
+                    }
                 }
             }
 

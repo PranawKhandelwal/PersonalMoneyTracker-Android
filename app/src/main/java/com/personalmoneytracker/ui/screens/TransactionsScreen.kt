@@ -72,7 +72,10 @@ import com.personalmoneytracker.ui.theme.LocalFinanceColors
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TransactionsScreen(
-    transactions: List<TransactionWithNames>,
+    results: com.personalmoneytracker.domain.util.SearchResults,
+    allRows: List<LedgerTransaction>,
+    onRecover: (LedgerTransaction) -> Unit,
+    history: suspend (Long) -> List<com.personalmoneytracker.data.local.entity.TransactionRevisionEntity>,
     allPeople: List<Person>,
     accounts: List<Account>,
     filter: TransactionFilter,
@@ -88,6 +91,33 @@ fun TransactionsScreen(
     modifier: Modifier = Modifier
 ) {
     val finance = LocalFinanceColors.current
+    val prefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("ledger_search", 0)
+    var recent by remember { mutableStateOf(prefs.getString("queries", "").orEmpty().lines().filter { it.isNotBlank() }) }
+    fun setRecent(values: List<String>) {
+        recent = values.distinct().take(5)
+        prefs.edit().putString("queries", recent.joinToString("\n")).apply()
+    }
+    var deletedOpen by remember { mutableStateOf(false) }
+    if (deletedOpen) {
+        val removed = remember(allRows) { allRows.filter { it.voidedAt != null }.sortedByDescending { it.voidedAt } }
+        val names = remember(allPeople) { allPeople.associate { it.id to it.name } }
+        AlertDialog(onDismissRequest = { deletedOpen = false },
+            title = { Text("Deleted entries") },
+            text = {
+                if (removed.isEmpty()) Text("No deleted entries.")
+                else LazyColumn {
+                    items(removed.size, key = { removed[it].id }) { i ->
+                        val row = removed[i]
+                        Column(Modifier.padding(vertical = 8.dp)) {
+                            Text(names[row.fromPersonId].orEmpty() + " → " + names[row.toPersonId].orEmpty())
+                            Text(MoneyUtils.formatAmount(row.amountPaise, currency) + " · " + DateUtils.formatDate(row.dateMillis))
+                            Text(row.description ?: row.transactionType.label, style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { onRecover(row) }) { Text("Restore") }
+                        }
+                    }
+                }
+            }, confirmButton = { TextButton(onClick = { deletedOpen = false }) { Text("Done") } })
+    }
     var showFiltersSheet by remember { mutableStateOf(false) }
     var deletingTx by remember { mutableStateOf<LedgerTransaction?>(null) }
     var inspectingTx by remember { mutableStateOf<TransactionWithNames?>(null) }
@@ -127,7 +157,7 @@ fun TransactionsScreen(
         AlertDialog(
             onDismissRequest = { showBulkDeleteConfirm = false },
             title = { Text("Remove ${selectedIds.size} transactions?") },
-            text = { Text("These entries will be hidden from balances but kept in the local audit history. You can undo the most recent removal.") },
+            text = { Text("These entries will be hidden from balances but kept in the local audit history. Restore them later from Deleted.") },
             confirmButton = {
                 TextButton(onClick = {
                     onBulkDelete(selectedIds.toList())
@@ -161,7 +191,12 @@ fun TransactionsScreen(
 
     inspectingTx?.let { item ->
         val accountName = accounts.firstOrNull { it.id == item.transaction.accountId }?.name
+        val revisions = androidx.compose.runtime.produceState(
+            initialValue = emptyList<com.personalmoneytracker.data.local.entity.TransactionRevisionEntity>(),
+            key1 = item.transaction.id
+        ) { value = history(item.transaction.id) }
         TransactionDetailSheet(
+            revisions = revisions.value,
             item = item,
             currency = currency,
             accountName = accountName,
@@ -201,10 +236,9 @@ fun TransactionsScreen(
         if (filter.accountId != null) count++
         count
     }
-    val visibleTotal = remember(transactions) { transactions.sumOf { it.transaction.amountPaise } }
-    val transactionGroups = remember(transactions) {
-        transactions.groupBy { DateUtils.formatDate(it.transaction.dateMillis) }
-    }
+    val transactions = results.rows
+    val visibleTotal = results.volume
+    val transactionGroups = results.groups
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -235,8 +269,25 @@ fun TransactionsScreen(
                 SearchPillField(
                     query = filter.query,
                     onQueryChange = { q -> onUpdateFilter { it.copy(query = q) } },
-                    placeholder = "Search person, note, category, amount..."
+                    placeholder = "Try expenses above ₹500 this month"
                 )
+                if (filter.query.isNotBlank()) {
+                    val query = filter.query.trim()
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (query !in recent) TextButton(onClick = { setRecent(listOf(query) + recent) }) { Text("Remember search") }
+                        allPeople.filter { it.name.contains(query, true) }.forEach { p ->
+                            FilterChip(filter.personId == p.id, { onUpdateFilter { it.copy(query = "", personId = p.id) } }, label = { Text(p.name) })
+                        }
+                        accounts.filter { it.name.contains(query, true) }.forEach { a ->
+                            FilterChip(filter.accountId == a.id, { onUpdateFilter { it.copy(query = "", accountId = a.id) } }, label = { Text(a.name) })
+                        }
+                    }
+                } else if (recent.isNotEmpty()) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        recent.forEach { q -> FilterChip(false, { onUpdateFilter { it.copy(query = q) } }, label = { Text(q) }) }
+                        TextButton(onClick = { setRecent(emptyList()) }) { Text("Clear searches") }
+                    }
+                }
 
                 Row(
                     modifier = Modifier
@@ -244,6 +295,7 @@ fun TransactionsScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    FilterChip(false, { deletedOpen = true }, label = { Text("Deleted") })
                     FilterChip(
                         selected = selectMode,
                         onClick = {
@@ -351,8 +403,8 @@ fun TransactionsScreen(
                         )
                     }
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("${transactions.count { it.fromIsSelf }} out", style = MaterialTheme.typography.labelMedium, color = finance.oweText)
-                        Text("${transactions.count { it.toIsSelf }} in", style = MaterialTheme.typography.labelMedium, color = finance.receiveText)
+                        Text("${results.outgoing} out", style = MaterialTheme.typography.labelMedium, color = finance.oweText)
+                        Text("${results.incoming} in", style = MaterialTheme.typography.labelMedium, color = finance.receiveText)
                     }
                 }
             }
@@ -383,9 +435,9 @@ fun TransactionsScreen(
                         letterSpacing = 1.1.sp
                     )
                 }
-                item(key = "group_$dateLabel") {
+                items(entries.size, key = { entries[it].transaction.id }) { index ->
+                    val txItem = entries[index]
                     LedgerCard {
-                        entries.forEachIndexed { index, txItem ->
                             TransactionRowCard(
                                 item = txItem,
                                 currency = currency,
@@ -396,7 +448,6 @@ fun TransactionsScreen(
                                 } else null,
                                 onClick = if (selectMode) null else { { inspectingTx = txItem } }
                             )
-                        }
                     }
                 }
             }

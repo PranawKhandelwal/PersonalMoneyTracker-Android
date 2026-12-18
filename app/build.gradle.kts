@@ -13,8 +13,8 @@ android {
         applicationId = "com.personalmoneytracker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "2.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -29,6 +29,7 @@ android {
             )
         }
         debug {
+            if (providers.gradleProperty("isolatedLedger").isPresent) applicationIdSuffix = ".sandbox"
             isMinifyEnabled = false
         }
     }
@@ -59,6 +60,7 @@ android {
 }
 
 dependencies {
+    implementation("androidx.biometric:biometric:1.1.0")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
@@ -79,6 +81,8 @@ dependencies {
 
     implementation(libs.kotlinx.coroutines.android)
 
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
     testImplementation(libs.junit)
     testImplementation(libs.json)
     debugImplementation(libs.androidx.ui.tooling)

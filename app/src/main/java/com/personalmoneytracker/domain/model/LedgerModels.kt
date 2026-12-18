@@ -17,6 +17,9 @@ data class Person(
 )
 
 enum class TransactionType(val label: String) {
+    INCOME("Income"),
+    EXPENSE("Expense"),
+    PURCHASE_REFUND("Purchase refund"),
     MONEY_GIVEN("Money given"),
     MONEY_RECEIVED("Money received"),
     PARTIAL_REPAYMENT("Partial repayment"),
@@ -27,6 +30,8 @@ enum class TransactionType(val label: String) {
     OPENING_BALANCE("Opening balance"),
     TRANSFER("Transfer"),
     OTHER("Other");
+
+    val personal: Boolean get() = this == INCOME || this == EXPENSE || this == PURCHASE_REFUND
 
     companion object {
         fun fromKey(key: String?): TransactionType = entries.firstOrNull { it.name == key } ?: OTHER
@@ -51,8 +56,15 @@ data class LedgerTransaction(
     val accountId: Long? = null,
     val voidedAt: Long? = null,
     val updatedAt: Long? = null,
-    val settlementBatchId: Long? = null
-)
+    val settlementBatchId: Long? = null,
+    val title: String? = null,
+    val hasReceipt: Boolean = false
+) {
+    val standalone get() = transactionType.personal && fromPersonId == toPersonId
+    fun paidBy(id: Long) = fromPersonId == id && (!standalone || transactionType == TransactionType.EXPENSE)
+    fun receivedBy(id: Long) = toPersonId == id && (!standalone || transactionType != TransactionType.EXPENSE)
+    val externalLabel get() = title ?: category ?: transactionType.label
+}
 
 data class Account(
     val id: Long,
@@ -137,7 +149,8 @@ data class RecurringTransactionTemplate(
     val reminderMillis: Long?,
     val accountId: Long?,
     val isActive: Boolean,
-    val createdAt: Long
+    val createdAt: Long,
+    val transactionType: TransactionType = TransactionType.TRANSFER
 )
 
 data class TransactionWithNames(

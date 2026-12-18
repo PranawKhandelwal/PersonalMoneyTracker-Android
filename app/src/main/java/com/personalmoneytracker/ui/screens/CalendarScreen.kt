@@ -1,5 +1,6 @@
 package com.personalmoneytracker.ui.screens
 
+import com.personalmoneytracker.domain.util.occurrences
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -59,6 +60,8 @@ import java.util.Locale
 
 @Composable
 fun CalendarScreen(
+    plans: List<com.personalmoneytracker.data.local.Plan>,
+    schedules: List<com.personalmoneytracker.domain.model.RecurringTransactionTemplate>,
     people: List<Person>,
     transactions: List<LedgerTransaction>,
     selfId: Long,
@@ -71,6 +74,24 @@ fun CalendarScreen(
     val peopleById = remember(people) { people.associateBy { it.id } }
     val byDate = remember(transactions) {
         FinancialCalculator.active(transactions).groupBy { DateUtils.toLocalDate(it.dateMillis) }
+    }
+    val events = remember(visibleMonth, plans, schedules, transactions, currency, selfId) {
+        buildList<Pair<LocalDate, String>> {
+            schedules.forEach { schedule ->
+                schedule.occurrences(visibleMonth).forEach { day ->
+                    add(day to (schedule.transactionType.label + " · " + schedule.label + " · " + MoneyUtils.formatAmount(schedule.amountPaise, currency)))
+                }
+            }
+            plans.forEach { plan ->
+                add(LocalDate.ofEpochDay(plan.endDay) to ((if (plan.goal) "Savings target · " else "Budget ends · ") + plan.name))
+            }
+            com.personalmoneytracker.domain.settlement.Obligations.open(selfId, transactions, System.currentTimeMillis()).forEach { pending ->
+                val tx = pending.entry
+                tx.reminderMillis?.let { due ->
+                    add(DateUtils.toLocalDate(due) to ("Reminder · " + (tx.description ?: tx.transactionType.label) + " · " + MoneyUtils.formatAmount(pending.remaining, currency)))
+                }
+            }
+        }.groupBy({ it.first }, { it.second })
     }
     val monthTransactions = remember(byDate, visibleMonth) { byDate.filterKeys { YearMonth.from(it) == visibleMonth } }
     val firstOffset = visibleMonth.atDay(1).dayOfWeek.value - DayOfWeek.MONDAY.value
@@ -137,7 +158,7 @@ fun CalendarScreen(
                                         shape = RoundedCornerShape(12.dp),
                                         color = when {
                                             selected -> MaterialTheme.colorScheme.primary
-                                            records.isNotEmpty() -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                                            (records.isNotEmpty() || date in events) -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
                                             else -> Color.Transparent
                                         },
                                         border = if (isToday && !selected) {
@@ -153,7 +174,7 @@ fun CalendarScreen(
                                                 style = MaterialTheme.typography.labelLarge,
                                                 color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                                             )
-                                            if (records.isNotEmpty()) {
+                                            if ((records.isNotEmpty() || date in events)) {
                                                 Spacer(Modifier.height(2.dp))
                                                 Box(
                                                     Modifier
@@ -175,8 +196,8 @@ fun CalendarScreen(
 
         item {
             val records = byDate[selectedDate].orEmpty()
-            val outgoing = records.filter { it.fromPersonId == selfId }.sumOf { it.amountPaise }
-            val incoming = records.filter { it.toPersonId == selfId }.sumOf { it.amountPaise }
+            val outgoing = records.filter { it.paidBy(selfId) }.sumOf { it.amountPaise }
+            val incoming = records.filter { it.receivedBy(selfId) }.sumOf { it.amountPaise }
             LedgerCard {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
@@ -198,7 +219,12 @@ fun CalendarScreen(
         }
 
         val records = byDate[selectedDate].orEmpty().sortedByDescending { it.createdAt }
-        if (records.isEmpty()) {
+        val agenda = events[selectedDate].orEmpty()
+        if (agenda.isNotEmpty()) {
+            item { SectionHeader(title = "Scheduled", subtitle = "Excluded from posted totals") }
+            items(agenda.size) { index -> Text(agenda[index], style = MaterialTheme.typography.bodyMedium) }
+        }
+        if (records.isEmpty() && agenda.isEmpty()) {
             item {
                 EmptyStateCard(
                     icon = Icons.Default.CalendarToday,
@@ -206,18 +232,18 @@ fun CalendarScreen(
                     body = "No transactions recorded on this date."
                 )
             }
-        } else {
+        } else if (records.isNotEmpty()) {
             item {
                 SectionHeader(title = "Day timeline", subtitle = "${records.size} ${if (records.size == 1) "entry" else "entries"}")
             }
-            item {
+            items(records.size, key = { records[it].id }) { index ->
+                val tx = records[index]
                 LedgerCard {
-                    records.forEachIndexed { index, tx ->
                         val from = peopleById[tx.fromPersonId]?.name ?: "Unknown"
                         val to = peopleById[tx.toPersonId]?.name ?: "Unknown"
                         val amountColor = when {
-                            tx.fromPersonId == selfId -> finance.oweText
-                            tx.toPersonId == selfId -> finance.receiveText
+                            tx.paidBy(selfId) -> finance.oweText
+                            tx.receivedBy(selfId) -> finance.receiveText
                             else -> MaterialTheme.colorScheme.onSurface
                         }
                         Row(
@@ -228,7 +254,7 @@ fun CalendarScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("$from → $to", style = MaterialTheme.typography.titleSmall)
+                                Text(if (tx.standalone) tx.externalLabel else "$from → $to", style = MaterialTheme.typography.titleSmall)
                                 Text(
                                     tx.description ?: tx.category ?: tx.transactionType.label,
                                     style = MaterialTheme.typography.bodySmall,
@@ -248,7 +274,6 @@ fun CalendarScreen(
                                 color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
                             )
                         }
-                    }
                 }
             }
         }

@@ -1,5 +1,7 @@
 package com.personalmoneytracker.ui.screens
 
+import com.personalmoneytracker.domain.settlement.FinancialCalculator
+import com.personalmoneytracker.domain.settlement.Obligations
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -208,7 +210,18 @@ fun PersonDetailScreen(
             }
             val firstDate = chronological.firstOrNull()?.transaction?.dateMillis
             val lastDate = chronological.lastOrNull()?.transaction?.dateMillis
-            val totalExchanged = detail.totalGivenByMePaise + detail.totalGivenToMePaise
+            val selfId = chronological.firstNotNullOfOrNull {
+                when { it.fromIsSelf -> it.transaction.fromPersonId; it.toIsSelf -> it.transaction.toPersonId; else -> null }
+            } ?: 0L
+            val debts = remember(chronological, selfId) {
+                FinancialCalculator.debtEntries(chronological.map { it.transaction }).filter {
+                    it.fromPersonId == selfId || it.toPersonId == selfId
+                }
+            }
+            val open = remember(debts) { Obligations.open(selfId, debts, System.currentTimeMillis()) }
+            val repayments = debts.filter(FinancialCalculator::isRepayment)
+            val returned = repayments.filter { it.toPersonId == selfId }.sumOf { it.amountPaise }
+            val repaid = repayments.filter { it.fromPersonId == selfId }.sumOf { it.amountPaise }
 
             LazyColumn(
                 modifier = Modifier
@@ -272,9 +285,26 @@ fun PersonDetailScreen(
                             }
 
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ProfileStat("YOU GAVE", MoneyUtils.formatAmount(detail.totalGivenByMePaise, currency), Modifier.weight(1f))
-                                ProfileStat("THEY GAVE", MoneyUtils.formatAmount(detail.totalGivenToMePaise, currency), Modifier.weight(1f))
-                                ProfileStat("VOLUME", MoneyUtils.formatAmount(totalExchanged, currency), Modifier.weight(1f))
+                                ProfileStat("LENT", MoneyUtils.formatAmount(detail.totalGivenByMePaise - repaid, currency), Modifier.weight(1f))
+                                ProfileStat("BORROWED", MoneyUtils.formatAmount(detail.totalGivenToMePaise - returned, currency), Modifier.weight(1f))
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                ProfileStat("RETURNED TO YOU", MoneyUtils.formatAmount(returned, currency), Modifier.weight(1f))
+                                ProfileStat("YOU REPAID", MoneyUtils.formatAmount(repaid, currency), Modifier.weight(1f))
+                            }
+                            if (open.isNotEmpty()) {
+                                Text("Open balances", style = MaterialTheme.typography.titleMedium)
+                                Text("Payments reduce the oldest balance first.", style = MaterialTheme.typography.bodySmall)
+                                open.forEach { balance ->
+                                    val due = balance.entry.reminderMillis
+                                    val status = when {
+                                        due == null -> "No due date"
+                                        DateUtils.toLocalDate(due).isBefore(java.time.LocalDate.now()) -> "Overdue · " + DateUtils.formatDate(due)
+                                        else -> "Due " + DateUtils.formatDate(due)
+                                    }
+                                    Text(status + "   " + MoneyUtils.formatAmount(balance.remaining, currency),
+                                        color = if (status.startsWith("Overdue")) finance.oweText else MaterialTheme.colorScheme.onSurface)
+                                }
                             }
 
                             if (!detail.person.notes.isNullOrBlank() || firstDate != null) {
@@ -353,16 +383,15 @@ fun PersonDetailScreen(
                         )
                     }
                 } else {
-                    item {
+                    items(detail.transactions.size, key = { detail.transactions[it].transaction.id }) { index ->
+                        val txItem = detail.transactions[index]
                         LedgerCard {
-                            detail.transactions.forEachIndexed { index, txItem ->
                                 TransactionRowCard(
                                     item = txItem,
                                     currency = currency,
                                     showDivider = index < detail.transactions.lastIndex,
                                     onClick = { inspectingTx = txItem }
                                 )
-                            }
                         }
                     }
                 }

@@ -248,9 +248,9 @@ fun PeopleScreen(
                         letterSpacing = 1.2.sp
                     )
                 }
-                item(key = "people_card_pinned") {
+                items(pinned.size, key = { pinned[it].person.id }) { index ->
                     PeopleGroupCard(
-                        entries = pinned,
+                        entries = listOf(pinned[index]),
                         currency = currency,
                         onPersonClick = onPersonClick,
                         onEdit = { editingPerson = it },
@@ -275,9 +275,9 @@ fun PeopleScreen(
                         fontWeight = FontWeight.Bold
                     )
                 }
-                item(key = "people_card_$initial") {
+                items(sectionPeople.size, key = { sectionPeople[it].person.id }) { index ->
                     PeopleGroupCard(
-                        entries = sectionPeople,
+                        entries = listOf(sectionPeople[index]),
                         currency = currency,
                         onPersonClick = onPersonClick,
                         onEdit = { editingPerson = it },
