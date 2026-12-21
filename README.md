@@ -2,7 +2,7 @@
 
 An offline Android ledger for everyday spending, savings goals and shared expenses. Record a purchase or loan, check your available balance and review who still needs to settle up. No account or remote database is required.
 
-[Build the app](#build-the-app) · [Contribute](#contribute) · [Showcase source](docs/)
+[Live showcase](https://pranawkhandelwal.github.io/PersonalMoneyTracker-Android/) · [Build the app](#build-the-app) · [Contribute](#contribute) · [Showcase source](docs/)
 
 ![Overview on an Android tablet with an empty ledger](docs/assets/screenshots/overview.png)
 
