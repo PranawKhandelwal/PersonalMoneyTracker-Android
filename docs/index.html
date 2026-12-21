@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Personal Money Tracker · Offline ledger for Android</title>
+<meta name="description" content="Track spending, budgets and shared balances on your Android device. Explore the Kotlin project and build it locally.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+<a class="brand" href="#top"><svg viewBox="0 0 36 36" width="36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#104937"/><path d="M8 23v-8h5v8zm7 3V9h5v17zm7-5V10h5v11z" fill="#d8f58c"/></svg>Money Tracker</a>
+<nav><a href="#features">Features</a><a href="#build">Get started</a></nav>
+<a class="repo" href="https://github.com/PranawKhandelwal/PersonalMoneyTracker-Android">GitHub ↗</a>
+</header>
+<main>
+<section class="hero">
+<div class="intro">
+<small><b></b> Offline ledger for Android</small>
+<h1>Personal<br>Money <em>Tracker</em></h1>
+<p>See what you have, what you spent and who owes what. Keep your everyday finances on your device, without a sign-in.</p>
+<div class="actions"><a class="cta" href="#features">Explore project <span>↓</span></a><a href="https://github.com/PranawKhandelwal/PersonalMoneyTracker-Android">View on GitHub ↗</a></div>
+</div>
+<figure>
+<a class="screen" href="assets/screenshots/overview.png" aria-label="Open full-size screenshot"><img width="1280" height="800" src="assets/screenshots/overview.png" alt="Overview of an empty ledger with balances and recent activity"></a>
+<figcaption aria-label="Choose a screenshot">
+<button aria-pressed="true">Overview</button><button aria-pressed="false">Planning</button><button aria-pressed="false">Analytics</button>
+</figcaption>
+</figure>
+</section>
+<section id="features">
+<small>Inside the app</small>
+<h2>From daily spending to <em>shared bills.</em></h2>
+<div class="cards">
+<article><i>↗</i><h3>Follow the money</h3><p>Log a purchase, attach a receipt and record a refund against your spending. Filter activity by account or category.</p></article>
+<article><i>⇄</i><h3>Settle up together</h3><p>Record a loan to a friend or a shared dinner. Review suggested repayments and keep the original entries for reference.</p></article>
+<article><i>◎</i><h3>Plan for next month</h3><p>Set a spending limit, track a savings goal and check the calendar for recurring entries.</p></article>
+</div>
+</section>
+<section id="build">
+<div><small>Developer guide</small><h2>Build your <em>own copy.</em></h2>
+<p>Jetpack Compose screens read state from a Kotlin ViewModel. A repository connects calculations to Room, which stores entries in SQLite on the device.</p>
+<p>There’s no bank feed or cloud sync. Enter transactions yourself and keep JSON backups somewhere safe. The optional PIN or biometric lock controls access to the app.</p></div>
+<ol>
+<li><h3>Get the source</h3><p><a href="https://github.com/PranawKhandelwal/PersonalMoneyTracker-Android/fork">Fork on GitHub ↗</a> and clone your fork. Open the repository root in Android Studio.</p></li>
+<li><h3>Set up Android</h3><p>Install JDK 17, Gradle 8.14.3 and Android SDK 35. Set ANDROID_HOME to the SDK directory. From the root, run</p><code>gradle testDebugUnitTest assembleDebug</code></li>
+<li><h3>Run and contribute</h3><p>Connect an Android 8+ test device or emulator and run <code>gradle installDebug</code>. Launch the app. Room creates and migrates the database automatically. Test changes on a branch and open a pull request.</p></li>
+</ol>
+</section>
+</main>
+<footer>Personal Money Tracker · Kotlin &amp; Compose <a href="https://github.com/PranawKhandelwal/PersonalMoneyTracker-Android">GitHub ↗</a><a href="#top">Back to top ↑</a></footer>
+<script>
+const screenLink = document.querySelector('.screen')
+const buttons = document.querySelectorAll('button')
+const descriptions = ['Overview of an empty ledger with balances and recent activity', 'Planning screen with budget and savings goal controls', 'Analytics time ranges and spending filters']
+buttons.forEach((button, index) => button.onclick = () => {
+  const path = 'assets/screenshots/' + button.textContent.toLowerCase() + '.png'
+  screenLink.href = path
+  screenLink.firstElementChild.src = path
+  screenLink.firstElementChild.alt = descriptions[index]
+  buttons.forEach(item => item.setAttribute('aria-pressed', item === button))
+})
+</script>
+</body>
+</html>
