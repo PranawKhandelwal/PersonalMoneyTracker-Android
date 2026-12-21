@@ -60,6 +60,7 @@ android {
 }
 
 dependencies {
+    implementation("androidx.fragment:fragment:1.5.7")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
